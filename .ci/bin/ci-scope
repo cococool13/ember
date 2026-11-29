@@ -26,12 +26,111 @@ done
 [[ "${1:-}" == "--" && $# -gt 1 && -n "$mode" ]] || { echo "usage: ci-scope (--not GLOB... | --only GLOB...) -- cmd..." >&2; exit 2; }
 shift
 
-run() { echo "ci-scope: run ($1)"; exec "${@:2}"; }
+root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/ci/stage-cache/scope"
+
+compute_scope_key() {
+  python3 - "$root" "$mode" "${#globs[@]}" "${globs[@]}" "$@" <<'PY'
+import fnmatch, hashlib, os, subprocess, sys
+
+root = sys.argv[1]
+mode = sys.argv[2]
+nglobs = int(sys.argv[3])
+globs = sys.argv[4:4 + nglobs]
+cmd = sys.argv[4 + nglobs:]
+
+def matches(path: str) -> bool:
+    return any(fnmatch.fnmatchcase(path, g) for g in globs)
+
+def in_scope(path: str) -> bool:
+    if path in ("justfile", "lefthook.yml") or path.startswith((".ci/", ".github/")):
+        return True
+    if mode == "--not":
+        return not matches(path)
+    return matches(path)
+
+# Index blob SHAs for all tracked files (fast, no file I/O for clean files).
+stage = subprocess.check_output(["git", "-C", root, "ls-files", "-s", "-z"]).split(b"\0")
+tracked = {}
+for rec in stage:
+    if not rec:
+        continue
+    meta, path_b = rec.split(b"\t", 1)
+    path = path_b.decode("utf-8", "surrogateescape")
+    if not in_scope(path):
+        continue
+    parts = meta.decode("ascii").split()
+    tracked[path] = (parts[0], parts[1])  # (mode, blob_sha)
+
+# Tracked files that differ on disk from the index (unstaged edits/deletions).
+dirty_out = subprocess.check_output(["git", "-C", root, "diff", "--name-only", "-z"])
+dirty = set(p.decode("utf-8", "surrogateescape") for p in dirty_out.split(b"\0") if p)
+
+# Untracked, non-ignored files.
+untracked_out = subprocess.check_output(["git", "-C", root, "ls-files", "-z", "--others", "--exclude-standard"])
+untracked = [p.decode("utf-8", "surrogateescape") for p in untracked_out.split(b"\0") if p and in_scope(p.decode("utf-8", "surrogateescape"))]
+
+h = hashlib.sha256()
+h.update(b"ci-scope-v1\0")
+h.update(mode.encode() + b"\0")
+for g in globs:
+    h.update(g.encode() + b"\0")
+h.update(b"--\0")
+for c in cmd:
+    h.update(c.encode() + b"\0")
+h.update(b"FILES\0")
+
+all_paths = sorted(set(tracked.keys()) | set(untracked))
+for path in all_paths:
+    if path in tracked and path not in dirty:
+        fmode, blob = tracked[path]
+        h.update(f"T\0{path}\0{fmode}\0{blob}\0".encode("utf-8", "surrogateescape"))
+    else:
+        full = os.path.join(root, path)
+        if os.path.islink(full):
+            target = os.readlink(full)
+            h.update(f"L\0{path}\0{target}\0".encode("utf-8", "surrogateescape"))
+        elif os.path.isfile(full):
+            fh = hashlib.sha256()
+            with open(full, "rb") as fp:
+                while True:
+                    chunk = fp.read(65536)
+                    if not chunk:
+                        break
+                    fh.update(chunk)
+            h.update(f"F\0{path}\0{fh.hexdigest()}\0".encode("utf-8", "surrogateescape"))
+        else:
+            h.update(f"D\0{path}\0".encode("utf-8", "surrogateescape"))
+
+print(h.hexdigest())
+PY
+}
+
+run() {
+  local reason="$1"; shift
+  local key=""
+  if [[ "${CI_FORCE:-0}" != 1 && "${CI_NO_CACHE:-0}" != 1 && "${CI_SCOPE:-}" != full ]] \
+    && [[ -n "${CI_BASE:-}" || "${CI_STAGE_CACHE:-0}" == 1 ]]; then
+    if key="$(compute_scope_key "$@" 2>/dev/null)" && [[ -n "$key" ]]; then
+      if [[ -f "$cache_dir/$key" ]]; then
+        echo "ci-skip: cached (in-scope inputs unchanged)"
+        exit 0
+      fi
+    fi
+  fi
+  echo "ci-scope: run ($reason)"
+  local rc=0
+  "$@" || rc=$?
+  if [[ "$rc" == 0 && -n "$key" ]]; then
+    mkdir -p "$cache_dir"
+    printf 'ok %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$cache_dir/$key"
+  fi
+  exit "$rc"
+}
 
 [[ "${CI_SCOPE:-}" == full ]] && run "CI_SCOPE=full" "$@"
 [[ -n "${CI_BASE:-}" ]] || run "not a PR commit" "$@"
 
-root="$(git rev-parse --show-toplevel)"
 # --no-renames lists a moved file under both names; deletions are listed too.
 changed="$(git -C "$root" diff --name-only --no-renames "$CI_BASE" && git -C "$root" ls-files --others --exclude-standard)" \
   || run "no diff against ${CI_BASE:0:9}" "$@"

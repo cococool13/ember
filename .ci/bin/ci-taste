@@ -20,9 +20,90 @@ if [[ ! -x "$dir/taste-guard.sh" ]]; then
   mv "$dir.tmp" "$dir"
 fi
 root="$(git rev-parse --show-toplevel)"
+cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/ci/stage-cache/taste"
+cache_key=""
+
+# Full-tree cache hit when clean (HEAD^{tree} + design-guard sha).
+# Bypassed on CI_FORCE=1 or CI_NO_CACHE=1.
+if [[ "${CI_FORCE:-0}" != 1 && "${CI_NO_CACHE:-0}" != 1 ]]; then
+  if tree="$(git -C "$root" rev-parse -q --verify 'HEAD^{tree}' 2>/dev/null)" \
+    && [[ -z "$(git -C "$root" status --porcelain 2>/dev/null)" ]]; then
+    cache_key="$(printf 'v1\n%s\n%s\n' "$sha" "$tree" | shasum -a 256 | awk '{print $1}')"
+    if [[ -f "$cache_dir/$cache_key" ]]; then
+      echo "ci-skip: cached (taste-guard ok)"
+      exit 0
+    fi
+  fi
+fi
+
+# Diff-only on PR commits when .taste-allow is unchanged: taste-guard is per-file.
+diff_only=0
+if [[ "${CI_FORCE:-0}" != 1 && "${CI_SCOPE:-}" != full && -n "${CI_BASE:-}" ]]; then
+  if changed="$(git -C "$root" diff --name-only --diff-filter=d "$CI_BASE" 2>/dev/null && git -C "$root" ls-files --others --exclude-standard 2>/dev/null)"; then
+    if ! grep -qx '\.taste-allow' <<<"$changed"; then
+      diff_only=1
+      if [[ -z "$changed" ]]; then
+        echo "ci-skip: no changed files for taste-guard"
+        exit 0
+      fi
+    fi
+  fi
+fi
+
 scan="$(mktemp -d "${TMPDIR:-/tmp}/ci-taste.XXXXXX")"
 trap 'rm -rf "$scan"' EXIT
-(cd "$root" && git ls-files -z --cached --others --exclude-standard \
-  | while IFS= read -r -d '' f; do [[ -e "$f" || -L "$f" ]] && printf '%s\0' "$f"; done \
-  | tar --null -T - -cf -) | tar -x -C "$scan"
+
+# Stage files via zero-copy hardlinks (falling back to copy across filesystems)
+# instead of tar|tar, skipping non-font binary assets that taste-guard ignores.
+python3 - "$root" "$scan" "$diff_only" "${CI_BASE:-}" <<'PY'
+import os, shutil, subprocess, sys
+
+root, scan, diff_only, ci_base = sys.argv[1], sys.argv[2], sys.argv[3] == "1", sys.argv[4]
+skip_ext = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".avif",
+    ".mp4", ".mov", ".m4v", ".m4a", ".mp3", ".wav", ".aac", ".ogg", ".flac",
+    ".pdf", ".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".dmg", ".pkg",
+    ".icns", ".ico", ".car", ".a", ".o", ".dylib", ".so", ".dll", ".exe",
+    ".wasm", ".sqlite", ".db", ".parquet", ".bin",
+}
+
+if diff_only:
+    out1 = subprocess.check_output(["git", "-C", root, "diff", "-z", "--name-only", "--diff-filter=d", ci_base])
+    out2 = subprocess.check_output(["git", "-C", root, "ls-files", "-z", "--others", "--exclude-standard"])
+    raw_files = set(f for f in (out1 + out2).split(b"\0") if f)
+    if os.path.lexists(os.path.join(root, ".taste-allow")):
+        raw_files.add(b".taste-allow")
+else:
+    out = subprocess.check_output(["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+    raw_files = [f for f in out.split(b"\0") if f]
+
+dirs = set()
+for raw in raw_files:
+    rel = raw.decode("utf-8", "surrogateescape")
+    _, ext = os.path.splitext(rel)
+    if ext.lower() in skip_ext:
+        continue
+    src = os.path.join(root, rel)
+    if not os.path.lexists(src):
+        continue
+    dst = os.path.join(scan, rel)
+    d = os.path.dirname(dst)
+    if d not in dirs:
+        os.makedirs(d, exist_ok=True)
+        dirs.add(d)
+    if os.path.islink(src):
+        os.symlink(os.readlink(src), dst)
+    elif os.path.isfile(src):
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copy2(src, dst)
+PY
+
 bash "$dir/taste-guard.sh" "$scan"
+
+# Record full-tree pass only when we scanned the full tree.
+if [[ "$diff_only" == 0 && -n "$cache_key" ]]; then
+  mkdir -p "$cache_dir"
+  printf 'ok %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$cache_dir/$cache_key"
+fi

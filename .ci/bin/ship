@@ -5,10 +5,11 @@
 #   2. ci-check the exact commit (receipt = instant if already checked)
 #   3. claim an open PR (guardrail 2) before pushing, push, post ci/just-check,
 #      open the PR if missing and claim it
-#   4. guardrail checks (bug-then-rule) when the repo has them; guardrail 7 is retired
-#   5. sensitive paths (CI, hooks, workflows, wrangler, auth, billing, release,
-#      entitlements): label `needs-cohen` and stop. Otherwise squash-merge,
-#      pinned to the checked sha.
+#   4. risk tiering via ci-risk-tier:
+#        Tier 0 (docs/tests) & Tier 1 (standard code, additive CI): run PR guardrails
+#          (bug-then-rule, self-review) and squash-merge pinned to the checked sha
+#        Tier 2 (money/billing/Stripe, auth/security/entitlements, prod release/wrangler,
+#          GitHub Actions, security hooks, CI gate weakening): label `needs-cohen` and stop
 # Merging never deploys production: Workers main builds upload versions only.
 set -euo pipefail
 
@@ -79,17 +80,33 @@ fi
 
 changed="$(git diff --name-only "origin/$default...$sha")"
 
-# Sensitive paths stop here, before the merge-only guardrails: Cohen reviews these.
-sensitive="$(grep -E '^\.github/|(^|/)wrangler\.(toml|jsonc?)$|(^|/)(auth|billing|release|licens)|\.entitlements$|(^|/)ci_scripts/|^\.ci/|^lefthook\.ya?ml$|^justfile$|^\.claude/|(^|/)STRIPE' <<<"$changed" || true)"
-if [[ -n "$sensitive" ]]; then
-  echo "ship: PR touches paths that need Cohen's review:"; sed 's/^/  /' <<<"$sensitive"
+# Risk tiering (Tier 0 = low, Tier 1 = standard, Tier 2 = needs-cohen).
+tier_report="$("$here/ci-risk-tier" "origin/$default" "$sha" --explain)"
+tier="$(head -n1 <<<"$tier_report" | sed 's/^tier=//')"
+echo "ship: risk tier $tier"
+
+if [[ "$tier" == 2 ]]; then
+  echo "ship: Tier 2 PR requires Cohen's review:"
+  tail -n +2 <<<"$tier_report"
   if [[ -n "$pr" ]]; then
-    run gh label create needs-cohen --color D93F0B --description "Agent stopped: sensitive paths" -R "$repo" 2>/dev/null || true
+    run gh label create needs-cohen --color D93F0B --description "Agent stopped: Tier 2 risk" -R "$repo" 2>/dev/null || true
     run gh pr edit "$pr" --add-label needs-cohen
   fi
   [[ "$dry" == 1 ]] && echo "ship: dry run; PR #${pr:-?} would be labelled needs-cohen." \
     || echo "ship: not merging. PR #${pr:-?} is labelled needs-cohen."
   exit 0
+fi
+if [[ "$dry" == 1 ]]; then
+  tail -n +2 <<<"$tier_report"
+fi
+
+# Clear stale needs-cohen label if a PR was previously labelled under the old rules
+# and now classifies as Tier 0 or Tier 1.
+if [[ -n "$pr" ]]; then
+  pr_labels="$(gh pr view "$pr" --json labels -q '[.labels[].name]|join(",")' 2>/dev/null || true)"
+  if [[ ",$pr_labels," == *",needs-cohen,"* ]]; then
+    run gh pr edit "$pr" --remove-label needs-cohen 2>/dev/null || true
+  fi
 fi
 
 # PR-level guardrails, same scripts and arguments the old guardrails workflow used.
@@ -103,6 +120,10 @@ if [[ -n "$pr" && -d scripts/guardrails ]]; then
   if [[ -x scripts/guardrails/check-bug-then-rule.sh ]]; then
     scripts/guardrails/check-bug-then-rule.sh "$PR_TITLE" - - \
       || die "guardrail 8 (bug, then rule) failed for PR #$pr; add the test or rule and a Rule: line"
+  fi
+  if [[ -x scripts/guardrails/check-self-review.sh ]]; then
+    scripts/guardrails/check-self-review.sh \
+      || die "self-review gate failed for PR #$pr; add Rollback:, Observability:, and Risk: lines to the PR body"
   fi
 fi
 

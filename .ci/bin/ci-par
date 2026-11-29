@@ -24,6 +24,94 @@ trap 'rm -rf "$logs"' EXIT
 now() { if [[ -n "${EPOCHREALTIME:-}" ]]; then echo "${EPOCHREALTIME/,/.}"; else date +%s; fi; }
 start=$(now)
 
+# Content-addressed whole-run cache (bypassed by CI_FORCE=1 or CI_NO_CACHE=1).
+# Full runs (empty CI_BASE or CI_SCOPE=full) cover both full and diff-only runs;
+# diff-only runs never satisfy a full run or a different CI_BASE.
+par_cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/ci/par-cache"
+par_full_key=""
+par_run_key=""
+if [[ "${CI_FORCE:-0}" != 1 && "${CI_NO_CACHE:-0}" != 1 ]]; then
+  if root="$(git rev-parse --show-toplevel 2>/dev/null)" \
+    && tree="$(git -C "$root" rev-parse -q --verify 'HEAD^{tree}' 2>/dev/null)"; then
+    state=""
+    if [[ -z "$(git -C "$root" status --porcelain 2>/dev/null)" ]]; then
+      state="clean:$tree"
+    elif git -C "$root" diff --quiet 2>/dev/null \
+      && [[ -z "$(git -C "$root" ls-files --others --exclude-standard 2>/dev/null)" ]]; then
+      # All changes are staged: write-tree matches the commit tree git commit will create.
+      if stree="$(git -C "$root" write-tree 2>/dev/null)"; then
+        state="clean:$stree"
+      fi
+    else
+      # Unstaged or untracked edits: hash HEAD tree + working diff + untracked files.
+      # Separate "dirty:" prefix so unstaged edits never satisfy a post-commit ci-check.
+      dirty_hash="$(python3 - "$root" "$tree" 2>/dev/null <<'PY'
+import hashlib, os, subprocess, sys
+root, tree = sys.argv[1], sys.argv[2]
+h = hashlib.sha256()
+h.update(b"dirty-v1\0" + tree.encode() + b"\0")
+h.update(subprocess.check_output(["git", "-C", root, "diff", "HEAD"]))
+h.update(b"\0UNTRACKED\0")
+untracked = subprocess.check_output(["git", "-C", root, "ls-files", "-z", "--others", "--exclude-standard"]).split(b"\0")
+for raw in sorted(f for f in untracked if f):
+    rel = raw.decode("utf-8", "surrogateescape")
+    full = os.path.join(root, rel)
+    h.update(raw + b"\0")
+    if os.path.islink(full):
+        h.update(b"L" + os.readlink(full).encode("utf-8", "surrogateescape") + b"\0")
+    elif os.path.isfile(full):
+        h.update(b"F")
+        with open(full, "rb") as fp:
+            while True:
+                c = fp.read(65536)
+                if not c:
+                    break
+                h.update(c)
+        h.update(b"\0")
+print(h.hexdigest())
+PY
+)" || dirty_hash=""
+      [[ -n "$dirty_hash" ]] && state="dirty:$dirty_hash"
+    fi
+    if [[ -n "$state" ]]; then
+      just_bin="$(command -v just 2>/dev/null || echo just)"
+      pre_sig=""
+      for r in ${pre[@]+"${pre[@]}"}; do pre_sig+="$r,"; done
+      args_sig="$*"
+      par_full_key="$(printf 'v1\n%s\n%s\n%s\n%s\n%s\nfull\n' \
+        "$state" "$just_bin" "$pre_sig" "$args_sig" "${CI_TEST_DIFF_ROOTS:-}" \
+        | shasum -a 256 | awk '{print $1}')"
+      if [[ -n "${CI_BASE:-}" && "${CI_SCOPE:-}" != full ]]; then
+        par_run_key="$(printf 'v1\n%s\n%s\n%s\n%s\n%s\n%s\ndiff:%s\n' \
+          "$state" "$just_bin" "$pre_sig" "$args_sig" "${CI_SCOPE:-}" "${CI_TEST_DIFF_ROOTS:-}" "$CI_BASE" \
+          | shasum -a 256 | awk '{print $1}')"
+      else
+        par_run_key="$par_full_key"
+      fi
+      hit=""
+      if [[ -f "$par_cache_dir/$par_full_key" ]]; then
+        hit="$par_cache_dir/$par_full_key"
+      elif [[ "$par_run_key" != "$par_full_key" && -f "$par_cache_dir/$par_run_key" ]]; then
+        hit="$par_cache_dir/$par_run_key"
+      fi
+      if [[ -n "$hit" ]]; then
+        cached_out="$(cat "$hit")"
+        printf '%s\n' "$cached_out"
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          {
+            echo '```'
+            printf '%s\n' "$cached_out"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+        fi
+        exit 0
+      fi
+    fi
+  fi
+  # Let ci-scope stages reuse their per-stage input-hash cache inside ci-par.
+  [[ "${CI_SCOPE:-}" != full ]] && export CI_STAGE_CACHE=1
+fi
+
 table=""
 for r in ${pre[@]+"${pre[@]}"}; do
   s=$(now)
@@ -94,6 +182,12 @@ done
 
 total="$(LC_ALL=C printf '%.1f' "$(bc <<<"$(now) - $start")")"
 printf '%stotal %ss\n' "$table" "$total"
+
+if [[ "$fail" == 0 && -n "$par_run_key" ]]; then
+  mkdir -p "$par_cache_dir"
+  tmp_cache="$par_cache_dir/.tmp.$$"
+  printf '%stotal 0.0s (cached from %ss)\n' "$table" "$total" >"$tmp_cache" && mv "$tmp_cache" "$par_cache_dir/$par_run_key" || rm -f "$tmp_cache"
+fi
 
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   {

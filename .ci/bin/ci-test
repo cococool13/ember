@@ -27,7 +27,7 @@
 import { $ } from "bun";
 import { builtinModules } from "node:module";
 import { cpus, tmpdir } from "node:os";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 
 const argv = process.argv.slice(2);
@@ -153,7 +153,74 @@ if (base && !full) {
   }
 }
 
-// ---------- 2. fill the cores by recorded time ----------
+// ---------- 2. content-addressed test cache ----------
+function findLocalBin(name: string): string[] {
+  let cur = cwd;
+  while (true) {
+    const candidate = join(cur, "node_modules", ".bin", name);
+    if (existsSync(candidate)) return [candidate];
+    if (cur === root || cur === dirname(cur)) break;
+    cur = dirname(cur);
+  }
+  return ["npx", "--no-install", name];
+}
+const vitestCmd = runner === "vitest" ? findLocalBin("vitest") : [];
+const testCacheDir = join(process.env.XDG_CACHE_HOME ?? join(process.env.HOME!, ".cache"), "ci", "stage-cache", "test");
+let testCacheKey = "";
+if (process.env.CI_FORCE !== "1" && process.env.CI_NO_CACHE !== "1") {
+  try {
+    const h = new Bun.CryptoHasher("sha256");
+    h.update(`ci-test-v1\0${runner}\0${dir}\0${extra.join("\0")}\0${[...files].sort().join("\0")}\0`);
+    if (runner === "bun") h.update(`bun:${Bun.version}\0`);
+    else if (runner === "node") h.update(`node:${Bun.spawnSync(["node", "--version"]).stdout.toString().trim()}\0`);
+    else if (vitestCmd.length === 1) {
+      const st = statSync(vitestCmd[0]);
+      h.update(`vitest:${vitestCmd[0]}:${st.size}:${st.mtimeMs}\0`);
+    }
+    const scopeRoots = [dir === "." ? "." : dir, ...diffRoots];
+    const ls = Bun.spawnSync(["git", "-C", root, "ls-files", "-s", "-z", "--", ...scopeRoots]).stdout.toString().split("\0");
+    const dirty = new Set(Bun.spawnSync(["git", "-C", root, "diff", "--name-only", "-z", "--", ...scopeRoots]).stdout.toString().split("\0").filter(Boolean));
+    const untracked = Bun.spawnSync(["git", "-C", root, "ls-files", "-z", "--others", "--exclude-standard", "--", ...scopeRoots]).stdout.toString().split("\0").filter(Boolean);
+    const tracked = new Map<string, string>();
+    for (const rec of ls) {
+      if (!rec) continue;
+      const tab = rec.indexOf("\t");
+      if (tab < 0) continue;
+      tracked.set(rec.slice(tab + 1), rec.slice(0, tab));
+    }
+    for (const p of Array.from(new Set([...tracked.keys(), ...untracked])).sort()) {
+      if (tracked.has(p) && !dirty.has(p)) {
+        h.update(`T\0${p}\0${tracked.get(p)}\0`);
+      } else {
+        const full = join(root, p);
+        if (existsSync(full)) {
+          h.update(`F\0${p}\0`);
+          h.update(readFileSync(full));
+          h.update("\0");
+        } else {
+          h.update(`D\0${p}\0`);
+        }
+      }
+    }
+    for (const cfg of ["package.json", "package-lock.json", "pnpm-lock.yaml", "bun.lock", "bun.lockb"]) {
+      const full = join(root, cfg);
+      if (existsSync(full)) {
+        h.update(`R\0${cfg}\0`);
+        h.update(readFileSync(full));
+        h.update("\0");
+      }
+    }
+    testCacheKey = h.digest("hex");
+    if (existsSync(join(testCacheDir, testCacheKey))) {
+      console.log(`ci-skip: cached (${files.length} files, inputs unchanged)`);
+      process.exit(0);
+    }
+  } catch {
+    testCacheKey = "";
+  }
+}
+
+// ---------- 3. fill the cores by recorded time ----------
 const slug = (await $`git remote get-url origin`.nothrow().text()).trim()
   .replace(/.*github\.com[:/]/, "").replace(/\.git$/, "").replace("/", "__") || root.split("/").pop()!;
 const pkgKey = dir === "." ? "" : `${dir.replace(/[^A-Za-z0-9._-]/g, "_")}-`;
@@ -178,8 +245,7 @@ if (runner === "vitest") {
   // longest-recorded-first (its results cache). Several vitest processes measured slower.
   const tmp = mkdtempSync(join(tmpdir(), "ci-test-"));
   const json = join(tmp, "vitest.json");
-  // --no-install: the repo's pinned vitest or nothing, never a cached or downloaded one.
-  const r = await run(["npx", "--no-install", "vitest", "run", "--reporter=default", "--reporter=json",
+  const r = await run([...vitestCmd, "run", "--reporter=default", "--reporter=json",
     `--outputFile.json=${json}`, ...extra, ...queue]);
   if (existsSync(json)) {
     for (const t of JSON.parse(readFileSync(json, "utf8")).testResults ?? []) {
@@ -217,10 +283,15 @@ mkdirSync(dirname(store), { recursive: true });
 const latest = existsSync(store) ? JSON.parse(readFileSync(store, "utf8")) : {};
 const tmpStore = `${store}.${process.pid}`;
 writeFileSync(tmpStore, JSON.stringify({ ...latest, ...measured }));
-await $`mv ${tmpStore} ${store}`;
+renameSync(tmpStore, store);
 const slowest = Object.entries(measured).sort((a, b) => b[1] - a[1]).slice(0, 3)
   .map(([f, t]) => `${f} ${t.toFixed(1)}s`).join(", ");
 console.log(`ci-test: ${files.length} files, ${lanes} lane(s), ${wall.toFixed(1)}s wall; slowest: ${slowest}`);
-if (failures.length) console.log(`ci-test: FAILED ${failures.join(" ")}`);
+if (failures.length) {
+  console.log(`ci-test: FAILED ${failures.join(" ")}`);
+} else if (testCacheKey) {
+  mkdirSync(testCacheDir, { recursive: true });
+  writeFileSync(join(testCacheDir, testCacheKey), `ok ${new Date().toISOString()}\n`);
+}
 const failed = failures.length;
 process.exit(failed ? 1 : 0);

@@ -8,23 +8,94 @@
 //   --update  lower the baseline to the current counts; refuses to raise any
 //   --dir     run in a package subdirectory (its oxlint, config and baseline)
 import { $ } from "bun";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 const args = process.argv.slice(2);
 let dir = ".";
 if (args[0] === "--dir") { dir = args[1]; args.splice(0, 2); }
 const mode = args[0] === "--init" || args[0] === "--update" ? args.shift() : "check";
 const root = (await $`git rev-parse --show-toplevel`.text()).trim();
-process.chdir(`${root}/${dir}`);
+const cwd = resolve(root, dir);
+process.chdir(cwd);
 const config = existsSync(".oxlintrc.jsonc") ? ".oxlintrc.jsonc" : ".oxlintrc.json";
 const file = ".oxlint-baseline.json";
 
-const run = await $`npx --no-install oxlint --type-aware -c ${config} -f json ${args} .`.nothrow().quiet();
+// Resolve local oxlint binary directly to avoid npx (~400ms) startup overhead.
+function findOxlintBin(): string[] {
+  let cur = cwd;
+  while (true) {
+    const candidate = join(cur, "node_modules", ".bin", "oxlint");
+    if (existsSync(candidate)) return [candidate];
+    if (cur === root || cur === dirname(cur)) break;
+    cur = dirname(cur);
+  }
+  return ["npx", "--no-install", "oxlint"];
+}
+const oxlintCmd = findOxlintBin();
+
+// Content-addressed cache for check mode (bypassed by CI_FORCE=1 or CI_NO_CACHE=1).
+const cacheDir = join(process.env.XDG_CACHE_HOME ?? join(process.env.HOME!, ".cache"), "ci", "stage-cache", "oxlint");
+let cacheKey = "";
+if (mode === "check" && process.env.CI_FORCE !== "1" && process.env.CI_NO_CACHE !== "1") {
+  try {
+    const relevant = /\.(?:[cm]?[jt]sx?|oxlintrc\.jsonc?)$|(?:^|\/)(?:tsconfig[^/]*\.json|package\.json|\.oxlint-baseline\.json)$|^\.ci\/oxlint\//;
+    const h = new Bun.CryptoHasher("sha256");
+    h.update(`ci-oxlint-v1\0${dir}\0${args.join("\0")}\0`);
+    if (oxlintCmd.length === 1) {
+      const st = statSync(oxlintCmd[0]);
+      h.update(`bin:${oxlintCmd[0]}:${st.size}:${st.mtimeMs}\0`);
+    }
+    const ls = Bun.spawnSync(["git", "-C", cwd, "ls-files", "-s", "-z"]).stdout.toString().split("\0");
+    const dirty = new Set(Bun.spawnSync(["git", "-C", cwd, "diff", "--name-only", "-z"]).stdout.toString().split("\0").filter(Boolean));
+    const untracked = Bun.spawnSync(["git", "-C", cwd, "ls-files", "-z", "--others", "--exclude-standard"]).stdout.toString().split("\0").filter(Boolean);
+    const tracked = new Map<string, string>();
+    for (const rec of ls) {
+      if (!rec) continue;
+      const tab = rec.indexOf("\t");
+      if (tab < 0) continue;
+      const p = rec.slice(tab + 1);
+      if (!relevant.test(p)) continue;
+      tracked.set(p, rec.slice(0, tab));
+    }
+    const allPaths = Array.from(new Set([...tracked.keys(), ...untracked.filter((p) => relevant.test(p))])).sort();
+    for (const p of allPaths) {
+      if (tracked.has(p) && !dirty.has(p)) {
+        h.update(`T\0${p}\0${tracked.get(p)}\0`);
+      } else if (existsSync(p)) {
+        h.update(`F\0${p}\0`);
+        h.update(readFileSync(p));
+        h.update("\0");
+      } else {
+        h.update(`D\0${p}\0`);
+      }
+    }
+    // Also hash shared .ci/oxlint/ policy at repo root if present.
+    const basePolicy = join(root, ".ci", "oxlint", "base.jsonc");
+    if (existsSync(basePolicy)) {
+      h.update("P\0");
+      h.update(readFileSync(basePolicy));
+      h.update("\0");
+    }
+    cacheKey = h.digest("hex");
+    if (existsSync(join(cacheDir, cacheKey))) {
+      console.log("ci-skip: cached (oxlint ok)");
+      process.exit(0);
+    }
+  } catch {
+    cacheKey = "";
+  }
+}
+
+const proc = Bun.spawn([...oxlintCmd, "--type-aware", "-c", config, "-f", "json", ...args, "."], { stdout: "pipe", stderr: "pipe" });
+const stdoutText = await new Response(proc.stdout).text();
+const stderrText = await new Response(proc.stderr).text();
+await proc.exited;
 let diags: { code: string; message: string; filename: string; labels?: { span?: { line?: number } }[] }[];
 try {
-  diags = JSON.parse(run.stdout.toString()).diagnostics;
+  diags = JSON.parse(stdoutText).diagnostics;
 } catch {
-  console.error(run.stderr.toString() || run.stdout.toString());
+  console.error(stderrText || stdoutText);
   console.error("ci-oxlint: oxlint did not produce a report");
   process.exit(2);
 }
@@ -67,4 +138,8 @@ if (over.length) {
   process.exit(1);
 }
 const gone = baselined - diags.length;
+if (cacheKey) {
+  mkdirSync(cacheDir, { recursive: true });
+  writeFileSync(join(cacheDir, cacheKey), `ok ${new Date().toISOString()}\n`);
+}
 console.log(`ci-oxlint: ok, no new hits (${diags.length} baselined${gone > 0 ? `, ${gone} fixed: run ci-oxlint --update` : ""})`);
