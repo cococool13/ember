@@ -11,6 +11,59 @@ flags=(--no-pretty)
 [[ "${1:-}" == "-b" ]] && { flags+=(-b); shift; }
 projects=("$@")
 [[ ${#projects[@]} -gt 0 ]] || projects=(tsconfig.json)
+
+# Content-addressed cache (bypassed by CI_FORCE=1 or CI_NO_CACHE=1).
+cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/ci/stage-cache/typecheck"
+cache_key=""
+if [[ "${CI_FORCE:-0}" != 1 && "${CI_NO_CACHE:-0}" != 1 ]]; then
+  bun_ver="$(bun --version 2>/dev/null || echo unknown)"
+  cache_key="$(python3 - "$root" "$bun_ver" "${flags[*]}" "${projects[@]}" 2>/dev/null <<'PY'
+import hashlib, os, re, subprocess, sys
+
+root, bun_ver, flags_s = sys.argv[1], sys.argv[2], sys.argv[3]
+projects = sys.argv[4:]
+pat = re.compile(r'(?:\.[cm]?[jt]sx?$|(?:^|/)(?:tsconfig[^/]*\.json|package\.json|package-lock\.json|pnpm-lock\.yaml|bun\.lockb?)$)')
+
+stage = subprocess.check_output(["git", "-C", root, "ls-files", "-s", "-z"]).split(b"\0")
+tracked = {}
+for rec in stage:
+    if not rec:
+        continue
+    meta, path_b = rec.split(b"\t", 1)
+    p = path_b.decode("utf-8", "surrogateescape")
+    if pat.search(p):
+        tracked[p] = meta.decode("ascii")
+
+dirty = set(p.decode("utf-8", "surrogateescape") for p in subprocess.check_output(["git", "-C", root, "diff", "--name-only", "-z"]).split(b"\0") if p)
+untracked = [p.decode("utf-8", "surrogateescape") for p in subprocess.check_output(["git", "-C", root, "ls-files", "-z", "--others", "--exclude-standard"]).split(b"\0") if p and pat.search(p.decode("utf-8", "surrogateescape"))]
+
+h = hashlib.sha256()
+h.update(f"ci-typecheck-v1\0{bun_ver}\0{flags_s}\0{'|'.join(projects)}\0".encode())
+for p in sorted(set(tracked.keys()) | set(untracked)):
+    if p in tracked and p not in dirty:
+        h.update(f"T\0{p}\0{tracked[p]}\0".encode("utf-8", "surrogateescape"))
+    else:
+        full = os.path.join(root, p)
+        if os.path.isfile(full):
+            fh = hashlib.sha256()
+            with open(full, "rb") as fp:
+                while True:
+                    c = fp.read(65536)
+                    if not c:
+                        break
+                    fh.update(c)
+            h.update(f"F\0{p}\0{fh.hexdigest()}\0".encode("utf-8", "surrogateescape"))
+        else:
+            h.update(f"D\0{p}\0".encode("utf-8", "surrogateescape"))
+print(h.hexdigest())
+PY
+)" || cache_key=""
+  if [[ -n "$cache_key" && -f "$cache_dir/$cache_key" ]]; then
+    echo "ci-skip: cached (typecheck ok)"
+    exit 0
+  fi
+fi
+
 pids=()
 for p in "${projects[@]}"; do
   # From /, bun prints paths as Users/...; strip that back to repo-relative.
@@ -19,4 +72,8 @@ for p in "${projects[@]}"; do
 done
 rc=0
 for pid in "${pids[@]}"; do wait "$pid" || rc=1; done
+if [[ "$rc" == 0 && -n "$cache_key" ]]; then
+  mkdir -p "$cache_dir"
+  printf 'ok %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$cache_dir/$cache_key"
+fi
 exit $rc

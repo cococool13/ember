@@ -7,6 +7,10 @@
 # full. A repo it could not check (fetch failed, disk nearly full) is reported and counted,
 # never left looking like a pass. CI_NIGHTLY_MIN_FREE_GB (default 5) is the disk floor.
 set -uo pipefail
+# Pin overnight CI to Apple Silicon E-cores so it never contends with interactive P-cores.
+taskpolicy -b -p $$ 2>/dev/null || true
+# The 7:00 cutoff only ends a run that began overnight; a run started by hand in the daytime is never cut off.
+start_h=$((10#$(date +%H)))
 out_dir="${CI_NIGHTLY_DIR:-$HOME/Projects/_ops/reports/ci/nightly}"
 mkdir -p "$out_dir"
 report="$out_dir/$(date +%F).md"
@@ -53,8 +57,27 @@ for repo in "${repos[@]}"; do
     if [[ -d "$wt" ]]; then
       # Every `*-full` recipe: the slow, input-gated steps `check` skips (gitleaks-full,
       # tla-full, app-full, bench-full...).
+      extra_timeout="${CI_NIGHTLY_EXTRA_TIMEOUT:-2700}"
+      stop_hour="${CI_NIGHTLY_STOP_HOUR:-7}"
       for extra in $(cd "$wt" && just --summary 2>/dev/null | tr ' ' '\n' | grep -E -- '-full$'); do
-        (cd "$wt" && just "$extra") || { [[ "$result" == pass ]] && result=""; result="${result:+$result, }$extra FAILED"; }
+        now_h=$((10#$(date +%H)))
+        if (( (start_h >= 22 || start_h < stop_hour) && now_h >= stop_hour && now_h < 22 )); then
+          [[ "$result" == pass ]] && result=""
+          result="${result:+$result, }$extra skipped (past ${stop_hour}:00 cutoff)"
+          break
+        fi
+        (
+          cd "$wt" || exit 1
+          just "$extra" &
+          jpid=$!
+          ( sleep "$extra_timeout" && kill -TERM "$jpid" 2>/dev/null && sleep 5 && kill -KILL "$jpid" 2>/dev/null ) &
+          wpid=$!
+          wait "$jpid"
+          rc=$?
+          kill "$wpid" 2>/dev/null || true
+          wait "$wpid" 2>/dev/null || true
+          exit $rc
+        ) || { [[ "$result" == pass ]] && result=""; result="${result:+$result, }$extra FAILED"; }
       done
     fi
   } >"$log" 2>&1

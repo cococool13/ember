@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# ci-risk-tier [base-ref] [head-ref] [--explain]
+# Classifies a PR diff into a deterministic risk tier for `ship`:
+#   0  low-risk   (docs, markdown, tests, snapshots) -> auto-merge after ci-check
+#   1  standard   (app/worker/script code, additive CI/justfile speedups) -> auto-merge after ci-check + self-review
+#   2  high-risk  (money/billing/Stripe, auth/security/entitlements, prod deploy/release/wrangler,
+#                  GitHub Actions, security hooks, or deleting/weakening CI gates) -> needs-cohen
+#
+# Output (default): single integer (0, 1, or 2)
+# Output (--explain): "tier=N" followed by one reason line per matched file/rule.
+# Works under macOS /bin/bash 3.2.
+set -euo pipefail
+
+explain=0
+base=""
+head_ref="HEAD"
+for arg in "$@"; do
+  case "$arg" in
+    --explain) explain=1 ;;
+    -h|--help)
+      echo "usage: ci-risk-tier [base-ref] [head-ref] [--explain]"
+      exit 0
+      ;;
+    *)
+      if [[ -z "$base" ]]; then
+        base="$arg"
+      else
+        head_ref="$arg"
+      fi
+      ;;
+  esac
+done
+
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+
+if [[ -z "$base" ]]; then
+  default="$(git symbolic-ref --short -q refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)"
+  base="$default"
+fi
+
+changed="$(git diff --name-only "$base...$head_ref")"
+if [[ -z "$changed" ]]; then
+  if [[ "$explain" == 1 ]]; then
+    echo "tier=0"
+    echo "  empty diff"
+  else
+    echo "0"
+  fi
+  exit 0
+fi
+
+# Tier 2 hard-gated paths (money, auth/security, entitlements, prod release/wrangler, actions, hooks).
+# Note: auth matches dedicated auth/security dirs or files, not arbitrary CSS/copy paths.
+T2_MONEY='(^|/)(billing|stripe|payments?|checkout|pricing|licens|STRIPE)'
+T2_AUTH='(^|/)(auth|oauth|session|jwt|rbac|permissions?)(/|\.(ts|tsx|js|mjs|cjs|py|swift|go|rs)$)|\.entitlements$'
+T2_RELEASE='(^|/)wrangler\.(toml|jsonc?)$|(^|/)(release|ci_scripts|appcast)(/|\.)'
+T2_ACTIONS_HOOKS='^\.github/|^\.claude/settings\.json$|^\.ci/hooks/|^hooks/'
+
+# Tier 0 low-risk paths (docs, tests, snapshots, prose).
+T0_LOW='(\.md$|^docs/|/docs/|\.test\.|\.spec\.|Tests?/|__tests__/|__snapshots__/|\.txt$|^\.gitignore$)'
+
+tier=0
+reasons=""
+add_reason() {
+  reasons="${reasons}  $1
+"
+}
+
+# Check whether a diff to CI/tooling config (justfile, lefthook.yml, .ci/bin/*) weakens or removes gates.
+ci_config_weakened() {
+  local f="$1"
+  local removed
+  removed="$(git diff -U0 "$base...$head_ref" -- "$f" | grep -E '^-[^-]' || true)"
+  [[ -z "$removed" ]] && return 1
+  # Removing a check/guardrail/lint/gitleaks/test invocation, or removing hook commands, escalates to Tier 2.
+  if grep -qE '^-[[:space:]]*(ci/bin/ci-par|ci/bin/ci-check|ci/bin/ci-gitleaks|ci/bin/ci-pre-push|just check|check-fast|gitleaks|guardrails|lefthook|pre-commit|pre-push|scripts/guardrails/)' <<<"$removed"; then
+    return 0
+  fi
+  # Adding --no-verify or disabling hooks in the diff also escalates to Tier 2.
+  local added
+  added="$(git diff -U0 "$base...$head_ref" -- "$f" | grep -E '^\+[^+]' || true)"
+  if grep -qE -- '--no-verify|LEFTHOOK=0|LEFTHOOK_EXCLUDE|core\.hooksPath' <<<"$added"; then
+    return 0
+  fi
+  return 1
+}
+
+while IFS= read -r f; do
+  [[ -z "$f" ]] && continue
+
+  if grep -qE "$T2_MONEY" <<<"$f"; then
+    tier=2
+    add_reason "tier2(money/billing/licensing): $f"
+    continue
+  fi
+  if grep -qE "$T2_AUTH" <<<"$f"; then
+    tier=2
+    add_reason "tier2(auth/security/entitlements): $f"
+    continue
+  fi
+  if grep -qE "$T2_RELEASE" <<<"$f"; then
+    tier=2
+    add_reason "tier2(release/wrangler): $f"
+    continue
+  fi
+  if grep -qE "$T2_ACTIONS_HOOKS" <<<"$f"; then
+    tier=2
+    add_reason "tier2(actions/security-hooks): $f"
+    continue
+  fi
+
+  # CI/tooling files: additive speedups or kit syncs stay Tier 1; gate removals/weakenings escalate to Tier 2.
+  if grep -qE '^(justfile|lefthook\.ya?ml|\.ci/bin/)' <<<"$f"; then
+    if [[ "$f" == ".ci/bin/ship" || "$f" == "ci/bin/ship" || "$f" == ".ci/bin/ci-risk-tier" || "$f" == "ci/bin/ci-risk-tier" ]]; then
+      tier=2
+      add_reason "tier2(merge-gate-script): $f"
+      continue
+    fi
+    if ci_config_weakened "$f"; then
+      tier=2
+      add_reason "tier2(ci-gate-weakened): $f"
+      continue
+    fi
+    if (( tier < 1 )); then tier=1; fi
+    add_reason "tier1(ci-additive): $f"
+    continue
+  fi
+
+  if grep -qE "$T0_LOW" <<<"$f"; then
+    add_reason "tier0(docs/tests): $f"
+    continue
+  fi
+
+  if (( tier < 1 )); then tier=1; fi
+  add_reason "tier1(standard): $f"
+done <<<"$changed"
+
+if [[ "$explain" == 1 ]]; then
+  echo "tier=$tier"
+  printf '%s' "$reasons"
+else
+  echo "$tier"
+fi
