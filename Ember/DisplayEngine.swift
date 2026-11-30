@@ -46,6 +46,20 @@ enum DisplayEngine {
             && abs(blue - 1) < slack
     }
 
+    struct RenderOptions: Equatable, Sendable {
+        var darkroom = false
+        var useBradford = true
+        var useHardwareDimming = true
+        var perDisplayTargets: [CGDirectDisplayID: Target] = [:]
+        var displayPrimaries: [CGDirectDisplayID: DisplayPrimaries] = [:]
+    }
+
+    static func configure(_ options: RenderOptions) {
+        lock.lock()
+        renderOptions = options
+        lock.unlock()
+    }
+
     /// Show `target` on every display. Returns at once: the gamma write runs on
     /// `queue`, because one write to a 1024-entry XDR table costs about 3 ms, and
     /// at 120 fades a second that would take 40% of each main-thread frame.
@@ -78,6 +92,14 @@ enum DisplayEngine {
     private static let lock = NSLock()
     /// Guarded by `lock`.
     private static var pending = Pending()
+    private static var renderOptions = RenderOptions()
+
+    private static func currentOptions() -> RenderOptions {
+        lock.lock()
+        let opts = renderOptions
+        lock.unlock()
+        return opts
+    }
 
     private static func submit(_ change: (inout Pending) -> Void) {
         lock.lock()
@@ -109,30 +131,57 @@ enum DisplayEngine {
     // Everything below runs on `queue` only.
 
     private static func write(_ target: Target) {
-        if isNeutral(target) {
+        let options = currentOptions()
+        let hasPerDisplayOverrides = !options.perDisplayTargets.isEmpty
+        if !options.darkroom, !hasPerDisplayOverrides, isNeutral(target) {
             // Writing an identity table would still replace the display profile.
             if !usingSystemProfile {
                 writeRestore()
             }
             return
         }
-        let gains = Temperature.gains(kelvin: target.kelvin)
-        let blueCut = melanopicBlueCut(kelvin: target.kelvin)
-        let red = gains.r * target.dim
-        let green = gains.g * target.dim
-        let blue = gains.b * blueCut * target.dim
         var count: UInt32 = 0
         guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return }
         var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
         guard CGGetActiveDisplayList(count, &displays, &count) == .success else { return }
         var wrote = false
+        var anyNonNeutral = false
         for i in 0 ..< Int(count) {
-            wrote = apply(display: displays[i], red: red, green: green, blue: blue) || wrote
+            let displayID = displays[i]
+            let displayTarget = options.perDisplayTargets[displayID] ?? target
+            if !options.darkroom, isNeutral(displayTarget) {
+                HardwareBrightnessController.shared.restore(displayID: displayID)
+                let base = baseline(for: displayID)
+                _ = CGSetDisplayTransferByTable(displayID, UInt32(base.red.count), base.red, base.green, base.blue)
+                continue
+            }
+            anyNonNeutral = true
+            let softwareDim: Double
+            if options.useHardwareDimming, HardwareBrightnessController.shared.supportsHardwareControl(for: displayID) {
+                softwareDim = HardwareBrightnessController.shared.applyDim(displayTarget.dim, for: displayID)
+            } else {
+                softwareDim = displayTarget.dim
+            }
+            let primaries = options.displayPrimaries[displayID] ?? .sRGB
+            let gains = ColorScience.channelGains(
+                kelvin: displayTarget.kelvin,
+                dim: softwareDim,
+                darkroom: options.darkroom,
+                primaries: primaries,
+                useBradford: options.useBradford
+            )
+            wrote = apply(display: displayID, red: gains.r, green: gains.g, blue: gains.b) || wrote
+        }
+        if !anyNonNeutral {
+            if !usingSystemProfile {
+                writeRestore()
+            }
+            return
         }
         usingSystemProfile = false
         guard wrote else { return }
         writes += 1
-        if target.kelvin < Schedule.dayKelvin - 1 {
+        if options.darkroom || target.kelvin < Schedule.dayKelvin - 1 {
             // First warm frame on screen, from the schedule, a fade or a scrub.
             DispatchQueue.main.async { Analytics.activatedOnce("first_warmth") }
         }
@@ -142,6 +191,7 @@ enum DisplayEngine {
     private(set) static var writes = 0
 
     private static func writeRestore() {
+        HardwareBrightnessController.shared.restoreAll()
         CGDisplayRestoreColorSyncSettings()
         baselines.removeAll()
         usingSystemProfile = true

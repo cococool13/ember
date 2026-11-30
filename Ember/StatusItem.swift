@@ -22,6 +22,7 @@ final class StatusItem: NSObject {
     private var suppressToggle = false
     private var cancellables = Set<AnyCancellable>()
     private var eventMonitors: [Any] = []
+    private var scrollMonitor: Any?
 
     init(model: AppModel) {
         self.model = model
@@ -32,6 +33,9 @@ final class StatusItem: NSObject {
         item.button?.action = #selector(toggle(_:))
         item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
         refreshChrome()
+        if !AppModel.isRunningTests {
+            installScrollMonitor()
+        }
         model.objectWillChange
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.refreshChrome() }
@@ -43,10 +47,33 @@ final class StatusItem: NSObject {
     }
 
     deinit {
+        if let scrollMonitor {
+            NSEvent.removeMonitor(scrollMonitor)
+        }
         for monitor in eventMonitors {
             NSEvent.removeMonitor(monitor)
         }
         NSStatusBar.system.removeStatusItem(item)
+    }
+
+    private func installScrollMonitor() {
+        scrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            // Fast-path reject: zero Task allocations when scrolling anywhere outside the menu bar.
+            let mouseY = NSEvent.mouseLocation.y
+            let menuBarFloor = (NSScreen.main?.frame.maxY ?? 900) - 44
+            guard mouseY >= menuBarFloor else { return }
+            let delta = event.scrollingDeltaY
+            guard abs(delta) > 0.2 else { return }
+            let optionHeld = event.modifierFlags.contains(.option)
+            Task { @MainActor [weak self] in
+                guard let self, self.model.isActive, self.clickHitsStatusItem(event) else { return }
+                if optionHeld {
+                    self.model.nudgeDim(delta: delta > 0 ? 0.03 : -0.03)
+                } else {
+                    self.model.nudgeWarmth(deltaKelvin: delta > 0 ? 100 : -100)
+                }
+            }
+        }
     }
 
     private func refreshChrome() {
@@ -239,6 +266,7 @@ final class StatusItem: NSObject {
                 } else {
                     add("End Night Light", #selector(toggleNightNow))
                 }
+                add(model.darkroomEnabled ? "Turn Off Darkroom" : "Darkroom Mode (Pure Red)", #selector(toggleDarkroom))
             }
         }
         menu.addItem(.separator())
@@ -268,6 +296,10 @@ final class StatusItem: NSObject {
         } else {
             model.endNightNow()
         }
+    }
+
+    @objc private func toggleDarkroom() {
+        model.toggleDarkroom()
     }
 
     @objc private func pauseUntilMorning() {

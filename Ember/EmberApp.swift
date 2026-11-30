@@ -65,15 +65,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.license = license
             license.start()
         }
-        let setup = SetupController(model: model) {
-            if model.licenseLocked {
-                model.showLicense?()
-            } else {
-                status.open()
+        model.showSetup = { [weak self, weak model, weak status] in
+            guard let self, let model else { return }
+            if self.setup == nil {
+                self.setup = SetupController(model: model) { [weak model, weak status, weak self] in
+                    self?.setup = nil
+                    if model?.licenseLocked == true {
+                        model?.showLicense?()
+                    } else {
+                        status?.open()
+                    }
+                }
             }
+            self.setup?.show()
         }
-        self.setup = setup
-        model.showSetup = { [weak setup] in setup?.show() }
         model.startSetupIfNeeded()
         #if DEBUG
             // `-UITesting`: the launch smoke opens the main window so it has something on screen to find;
@@ -143,9 +148,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
-    /// `ember://activate?key=…` from the purchase email or the thanks page.
+    /// `ember://activate?key=…` from the purchase email, or local CLI commands (`ember://pause`, `ember://darkroom`, …).
     @MainActor func application(_: NSApplication, open urls: [URL]) {
-        urls.forEach { license?.handle($0) }
+        for url in urls {
+            if let command = CommandBridge.parse(url: url) {
+                model?.handleCommand(command)
+            } else {
+                license?.handle(url)
+            }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool {

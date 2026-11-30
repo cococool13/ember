@@ -31,6 +31,33 @@ final class AppModel: ObservableObject {
         didSet { defaults.set(colorAppBypass, forKey: Keys.colorAppBypass); tick() }
     }
 
+    @Published var darkroomEnabled: Bool {
+        didSet { defaults.set(darkroomEnabled, forKey: Keys.darkroomEnabled); tick() }
+    }
+
+    @Published var hardwareDimmingEnabled: Bool {
+        didSet { defaults.set(hardwareDimmingEnabled, forKey: Keys.hardwareDimmingEnabled); tick() }
+    }
+
+    @Published var bradfordColorMathEnabled: Bool {
+        didSet { defaults.set(bradfordColorMathEnabled, forKey: Keys.bradfordColorMathEnabled); tick() }
+    }
+
+    @Published var perDisplayBypassEnabled: Bool {
+        didSet { defaults.set(perDisplayBypassEnabled, forKey: Keys.perDisplayBypassEnabled); tick() }
+    }
+
+    @Published var ambientFusionEnabled: Bool {
+        didSet { defaults.set(ambientFusionEnabled, forKey: Keys.ambientFusionEnabled); tick() }
+    }
+
+    @Published private(set) var peekingTrueColor = false
+    @Published private(set) var manualKelvinOffset = 0.0
+    @Published private(set) var manualDimOffset = 0.0
+    @Published private(set) var activeContextOverride: ContextOverride = .none
+    @Published private(set) var windDownMinutesRemaining: Int?
+    @Published private(set) var cliStatusMessage: String?
+
     @Published private(set) var additionalColorApps: [String: String]
 
     @Published var pausedUntil: Date?
@@ -76,6 +103,12 @@ final class AppModel: ObservableObject {
     private let defaults: UserDefaults
 
     let location: LocationService
+    let displayManager: DisplayManager
+    let ambientSensor: AmbientLightSensor
+    let roomSync: RoomLightSync
+    let contextMonitor: ContextMonitor
+    let rhythm: CircadianRhythm
+    let hotkeys: GlobalHotkeys
     private let fader = DisplayFader()
     private var timer: Timer?
     private var screensAsleep = false
@@ -85,6 +118,9 @@ final class AppModel: ObservableObject {
     private var screenWoke = false
     private var observers: [NSObjectProtocol] = []
     private var cancellables = Set<AnyCancellable>()
+    private var lastRenderOptions: DisplayEngine.RenderOptions?
+    private var lastRoomCommand: RoomLightCommand?
+    private var lastStatusFingerprint: String?
 
     var isTimedPause: Bool {
         if let pausedUntil, pausedUntil > Date() {
@@ -94,7 +130,14 @@ final class AppModel: ObservableObject {
     }
 
     var isPaused: Bool {
-        isTimedPause || colorAppName != nil
+        if isTimedPause {
+            return true
+        }
+        if colorAppName != nil {
+            // Multi-display Macs with per-display bypass keep other screens warm.
+            return !(perDisplayBypassEnabled && displayManager.displays.count > 1)
+        }
+        return false
     }
 
     var isActive: Bool {
@@ -106,6 +149,12 @@ final class AppModel: ObservableObject {
         self.licenseLocked = licenseLocked
         needsOnboarding = !defaults.bool(forKey: Keys.didShowSetup)
         location = LocationService(defaults: defaults)
+        displayManager = DisplayManager(defaults: defaults)
+        ambientSensor = AmbientLightSensor()
+        roomSync = RoomLightSync(defaults: defaults)
+        contextMonitor = ContextMonitor(defaults: defaults)
+        rhythm = CircadianRhythm(defaults: defaults)
+        hotkeys = GlobalHotkeys(defaults: defaults)
         let wake = ClockTime.from(minutes: defaults.object(forKey: Keys.wake) as? Int ?? RecommendedProfile.wake.minutes)
         let bed = ClockTime.from(minutes: defaults.object(forKey: Keys.bed) as? Int ?? RecommendedProfile.bed.minutes)
         let strength = NightStrength(rawValue: defaults.string(forKey: Keys.strength) ?? "") ?? RecommendedProfile.strength
@@ -114,6 +163,11 @@ final class AppModel: ObservableObject {
         self.bed = bed
         self.strength = strength
         colorAppBypass = defaults.object(forKey: Keys.colorAppBypass) as? Bool ?? true
+        darkroomEnabled = defaults.object(forKey: Keys.darkroomEnabled) as? Bool ?? false
+        hardwareDimmingEnabled = defaults.object(forKey: Keys.hardwareDimmingEnabled) as? Bool ?? true
+        bradfordColorMathEnabled = defaults.object(forKey: Keys.bradfordColorMathEnabled) as? Bool ?? true
+        perDisplayBypassEnabled = defaults.object(forKey: Keys.perDisplayBypassEnabled) as? Bool ?? true
+        ambientFusionEnabled = defaults.object(forKey: Keys.ambientFusionEnabled) as? Bool ?? true
         additionalColorApps = defaults.dictionary(forKey: Keys.additionalColorApps) as? [String: String] ?? [:]
         state = Schedule.state(now: Date(), wake: wake, bed: bed, sunrise: nil, sunset: nil, strength: strength)
         let testing = Self.isRunningTests
@@ -201,14 +255,19 @@ final class AppModel: ObservableObject {
         }
         observers.append(launchObserver)
         observe(NotificationCenter.default, NSApplication.didChangeScreenParametersNotification) { [weak self] in
+            self?.displayManager.refreshDisplays()
             self?.screenWoke = true
             self?.tick()
         }
         observe(NotificationCenter.default, .NSSystemClockDidChange) { [weak self] in self?.tick() }
-        observe(NotificationCenter.default, .NSSystemTimeZoneDidChange) { [weak self] in self?.tick() }
+        observe(NotificationCenter.default, .NSSystemTimeZoneDidChange) { [weak self] in
+            self?.rhythm.checkTimezoneJump()
+            self?.tick()
+        }
         observe(NotificationCenter.default, NSApplication.didBecomeActiveNotification) { [weak self] in
             self?.refreshLoginStatus()
             self?.location.resumeIfAuthorized()
+            self?.displayManager.refreshDisplays()
         }
         location.objectWillChange
             .receive(on: RunLoop.main)
@@ -217,6 +276,180 @@ final class AppModel: ObservableObject {
                 self?.tick()
             }
             .store(in: &cancellables)
+        displayManager.refreshDisplays()
+        rhythm.checkTimezoneJump()
+        ambientSensor.start()
+        contextMonitor.start()
+        wireSubsystems()
+    }
+
+    private func wireSubsystems() {
+        let forward: () -> Void = { [weak self] in
+            self?.objectWillChange.send()
+            self?.tick()
+        }
+        displayManager.objectWillChange.receive(on: RunLoop.main).sink { _ in forward() }.store(in: &cancellables)
+        ambientSensor.objectWillChange.receive(on: RunLoop.main).sink { _ in forward() }.store(in: &cancellables)
+        roomSync.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }.store(in: &cancellables)
+        contextMonitor.objectWillChange.receive(on: RunLoop.main).sink { _ in forward() }.store(in: &cancellables)
+        rhythm.objectWillChange.receive(on: RunLoop.main).sink { _ in forward() }.store(in: &cancellables)
+        hotkeys.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }.store(in: &cancellables)
+
+        hotkeys.onAction = { [weak self] action in
+            self?.performHotkey(action)
+        }
+        hotkeys.onPeekChanged = { [weak self] peeking in
+            self?.setPeekingTrueColor(peeking)
+        }
+        hotkeys.start()
+    }
+
+    private func performHotkey(_ action: EmberHotkeyAction) {
+        switch action {
+        case .togglePause:
+            if isTimedPause {
+                resume()
+                CoalHUD.shared.show(HUDMessage(title: "RESUMED", subtitle: state.phase.title, lit: true))
+            } else {
+                pause(hours: 1)
+                CoalHUD.shared.show(HUDMessage(title: "PAUSED", subtitle: "True color for 1 hour", lit: false))
+            }
+        case .toggleDarkroom:
+            toggleDarkroom()
+        case .toggleNightNow:
+            if nightUntil == nil {
+                if nightNow() {
+                    CoalHUD.shared.show(HUDMessage(title: "NIGHT LIGHT", subtitle: "Until \(wake.label)", lit: true))
+                }
+            } else {
+                endNightNow()
+                CoalHUD.shared.show(HUDMessage(title: "SCHEDULED", subtitle: state.phase.title, lit: true))
+            }
+        case .peekTrueColor:
+            break
+        case .warmer:
+            nudgeWarmth(deltaKelvin: -200)
+        case .cooler:
+            nudgeWarmth(deltaKelvin: 200)
+        }
+    }
+
+    func toggleDarkroom() {
+        darkroomEnabled.toggle()
+        if darkroomEnabled {
+            CoalHUD.shared.show(HUDMessage(title: "DARKROOM", subtitle: "Pure red · zero green/blue", lit: true))
+        } else {
+            CoalHUD.shared.show(HUDMessage(title: "DARKROOM OFF", subtitle: "\(Int(state.kelvin.rounded())) K", lit: isActive))
+        }
+    }
+
+    func setPeekingTrueColor(_ peeking: Bool) {
+        guard peeking != peekingTrueColor else { return }
+        peekingTrueColor = peeking
+        if peeking {
+            CoalHUD.shared.showPersistent(HUDMessage(title: "TRUE COLOR", subtitle: "Release to return", lit: false))
+        } else {
+            CoalHUD.shared.hide()
+        }
+        tick()
+    }
+
+    func nudgeWarmth(deltaKelvin: Double) {
+        guard isActive else { return }
+        manualKelvinOffset = min(1200, max(-1200, manualKelvinOffset + deltaKelvin))
+        tick()
+        let effectiveK = min(Schedule.dayKelvin, max(1200, state.kelvin + manualKelvinOffset))
+        let progress = min(1, max(0, (Schedule.dayKelvin - effectiveK) / (Schedule.dayKelvin - 1200)))
+        CoalHUD.shared.show(HUDMessage(
+            title: "\(Int(effectiveK.rounded())) K",
+            subtitle: manualKelvinOffset == 0 ? "Scheduled" : String(format: "%+.0f K offset", manualKelvinOffset),
+            lit: true,
+            progress: progress
+        ))
+    }
+
+    func nudgeDim(delta: Double) {
+        guard isActive else { return }
+        manualDimOffset = min(0.35, max(-0.35, manualDimOffset + delta))
+        tick()
+        let effectiveDim = min(1, max(0.2, state.dim + manualDimOffset))
+        CoalHUD.shared.show(HUDMessage(
+            title: "\(Int((effectiveDim * 100).rounded()))%",
+            subtitle: hardwareDimmingEnabled ? "Hardware + optical dim" : "Optical dim",
+            lit: true,
+            progress: effectiveDim
+        ))
+    }
+
+    func resetManualOverride() {
+        manualKelvinOffset = 0
+        manualDimOffset = 0
+        tick()
+    }
+
+    func handleCommand(_ command: EmberCommand) {
+        switch command {
+        case let .pause(hours):
+            pause(hours: hours)
+            CoalHUD.shared.show(HUDMessage(title: "PAUSED", subtitle: String(format: "%.1gh", hours), lit: false))
+        case .pauseUntilMorning:
+            pauseUntilMorning()
+            CoalHUD.shared.show(HUDMessage(title: "PAUSED", subtitle: "Until morning", lit: false))
+        case .resume:
+            resume()
+            CoalHUD.shared.show(HUDMessage(title: "RESUMED", subtitle: state.phase.title, lit: true))
+        case .nightNow:
+            _ = nightNow()
+            CoalHUD.shared.show(HUDMessage(title: "NIGHT LIGHT", subtitle: "Until \(wake.label)", lit: true))
+        case .endNightNow:
+            endNightNow()
+            CoalHUD.shared.show(HUDMessage(title: "SCHEDULED", subtitle: state.phase.title, lit: true))
+        case let .setEnabled(on):
+            enabled = on
+            CoalHUD.shared.show(HUDMessage(title: on ? "EMBER ON" : "EMBER OFF", lit: on))
+        case let .setStrength(newStrength):
+            strength = newStrength
+            CoalHUD.shared.show(HUDMessage(title: newStrength.label.uppercased(), subtitle: "\(Int(newStrength.nightKelvin)) K", lit: true))
+        case let .setDarkroom(flag):
+            if let flag {
+                darkroomEnabled = flag
+            } else {
+                darkroomEnabled.toggle()
+            }
+            CoalHUD.shared.show(HUDMessage(title: darkroomEnabled ? "DARKROOM" : "DARKROOM OFF", lit: true))
+        case let .setManual(kelvin, dim):
+            if let kelvin {
+                manualKelvinOffset = min(1200, max(-1200, kelvin - state.kelvin))
+            }
+            if let dim {
+                manualDimOffset = min(0.35, max(-0.35, dim - state.dim))
+            }
+            tick()
+        case .clearManual:
+            resetManualOverride()
+        case .status:
+            writeStatusSnapshot(force: true)
+        }
+    }
+
+    func installCLI() {
+        let source = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/ember-cli")
+        let fallbackPath = "/usr/local/bin/ember"
+        if FileManager.default.fileExists(atPath: source.path) {
+            let cmd = "ln -sf \"\(source.path)\" \(fallbackPath)"
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(cmd, forType: .string)
+            cliStatusMessage = "Install command copied to clipboard."
+        } else {
+            let cmd = "ln -sf \"$(pwd)/scripts/ember-cli\" \(fallbackPath)"
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(cmd, forType: .string)
+            cliStatusMessage = "Copied: \(cmd)"
+        }
     }
 
     func suspendDisplays() {
@@ -225,6 +458,7 @@ final class AppModel: ObservableObject {
         timer?.invalidate()
         timer = nil
         if !Self.isRunningTests {
+            ambientSensor.stop()
             fader.release(animated: false)
         }
     }
@@ -233,6 +467,7 @@ final class AppModel: ObservableObject {
         screensAsleep = false
         screenWoke = true
         if !Self.isRunningTests {
+            ambientSensor.start()
             location.refresh()
         }
         tick()
@@ -346,6 +581,7 @@ final class AppModel: ObservableObject {
             return
         }
         fader.snap(DisplayEngine.Target(next))
+        roomSync.sync(RoomLightCommand(kelvin: next.kelvin, dim: next.dim, phase: next.phase, darkroom: darkroomEnabled))
     }
 
     /// Stop scrubbing; the screen eases back to now.
@@ -394,10 +630,11 @@ final class AppModel: ObservableObject {
         if solar != nextSolar {
             solar = nextSolar
         }
+        let effectiveTimes = rhythm.effectiveSchedule(on: now, weekdayWake: wake, weekdayBed: bed)
         var nextState = Schedule.state(
             now: now,
-            wake: wake,
-            bed: bed,
+            wake: effectiveTimes.wake,
+            bed: effectiveTimes.bed,
             sunrise: solar?.sunrise,
             sunset: solar?.sunset,
             strength: strength
@@ -409,11 +646,29 @@ final class AppModel: ObservableObject {
         if state != nextState {
             state = nextState
         }
+        let elapsed = Schedule.minutesBetween(
+            Schedule.wrap(Double(nextState.plan.wake.minutes)),
+            Schedule.wrap(Schedule.minutes(in: now, calendar: .current))
+        )
+        let nextWindDown = rhythm.windDownCueEnabled ? WindDownCue.minutesBeforeBed(elapsed: elapsed, plan: nextState.plan) : nil
+        if windDownMinutesRemaining != nextWindDown {
+            windDownMinutesRemaining = nextWindDown
+        }
         if !isActive, preview != nil {
             preview = nil
         }
         if Self.isRunningTests {
             return
+        }
+        let nextOverride = ContextMonitor.resolveOverride(
+            cameraActive: contextMonitor.isCameraActive,
+            cameraSafeEnabled: contextMonitor.cameraSafeEnabled,
+            cinemaApp: contextMonitor.activeCinemaApp,
+            cinemaModeEnabled: contextMonitor.cinemaModeEnabled,
+            currentPhase: state.phase
+        )
+        if activeContextOverride != nextOverride {
+            activeContextOverride = nextOverride
         }
         retuneTimer(now: now)
         let woke = screenWoke
@@ -426,17 +681,91 @@ final class AppModel: ObservableObject {
         }
         guard isActive else {
             fader.release(animated: true)
+            writeStatusSnapshot()
             return
         }
         NightShift.disable()
         if FluxGuard.quitIfRunning() {
             fluxQuit = true
         }
-        if woke {
-            fader.snap(DisplayEngine.Target(state))
-        } else {
-            fader.show(DisplayEngine.Target(state))
+        var target = activeContextOverride.target ?? DisplayEngine.Target(state)
+        if let lux = ambientSensor.lux, activeContextOverride == .none {
+            target = AmbientFusion.adjust(target: target, phase: state.phase, lux: lux, enabled: ambientFusionEnabled)
         }
+        if manualKelvinOffset != 0 || manualDimOffset != 0 {
+            target = DisplayEngine.Target(
+                kelvin: min(Schedule.dayKelvin, max(1200, target.kelvin + manualKelvinOffset)),
+                dim: min(1, max(0.2, target.dim + manualDimOffset))
+            )
+        }
+        if peekingTrueColor {
+            target = .neutral
+        }
+        let bypassDisplayID = (colorAppBypass && colorAppName != nil)
+            ? displayManager.displayIDForFrontmostApp(NSWorkspace.shared.frontmostApplication)
+            : nil
+        var perDisplayTargets: [CGDirectDisplayID: DisplayEngine.Target] = [:]
+        var primariesMap: [CGDirectDisplayID: DisplayPrimaries] = [:]
+        for display in displayManager.displays {
+            primariesMap[display.id] = display.primaries
+            perDisplayTargets[display.id] = displayManager.effectiveTarget(
+                for: display.id,
+                baseTarget: target,
+                colorBypassDisplayID: bypassDisplayID,
+                perDisplayBypass: perDisplayBypassEnabled,
+                colorAppActive: colorAppName != nil
+            )
+        }
+        let nextOptions = DisplayEngine.RenderOptions(
+            darkroom: darkroomEnabled && !peekingTrueColor,
+            useBradford: bradfordColorMathEnabled,
+            useHardwareDimming: hardwareDimmingEnabled,
+            perDisplayTargets: perDisplayTargets,
+            displayPrimaries: primariesMap
+        )
+        if lastRenderOptions != nextOptions {
+            lastRenderOptions = nextOptions
+            DisplayEngine.configure(nextOptions)
+        }
+        if woke {
+            fader.snap(target)
+        } else {
+            fader.show(target)
+        }
+        let roomCommand = RoomLightCommand(
+            kelvin: target.kelvin,
+            dim: target.dim,
+            phase: state.phase,
+            darkroom: darkroomEnabled && !peekingTrueColor
+        )
+        if lastRoomCommand != roomCommand {
+            lastRoomCommand = roomCommand
+            roomSync.sync(roomCommand)
+        }
+        contextMonitor.applySyncedAppearance(for: state.phase)
+        writeStatusSnapshot()
+    }
+
+    private func writeStatusSnapshot(force: Bool = false) {
+        let roundedKelvin = Int(state.kelvin.rounded())
+        let roundedDim = Int((state.dim * 100).rounded())
+        let roundedLux = ambientSensor.lux.map { Int($0.rounded()) }
+        let fingerprint = "\(enabled)|\(isActive)|\(state.phase.rawValue)|\(roundedKelvin)|\(roundedDim)|\(strength.rawValue)|\(darkroomEnabled)|\(isPaused)|\(activeContextOverride == .cameraSafe)|\(roundedLux.map(String.init) ?? "nil")"
+        guard force || lastStatusFingerprint != fingerprint else { return }
+        lastStatusFingerprint = fingerprint
+        CommandBridge.writeStatus(CommandBridge.StatusSnapshot(
+            enabled: enabled,
+            active: isActive,
+            phase: state.phase.rawValue,
+            kelvin: state.kelvin.rounded(),
+            dim: state.dim,
+            strength: strength.rawValue,
+            darkroom: darkroomEnabled,
+            paused: isPaused,
+            cameraSafe: activeContextOverride == .cameraSafe,
+            roomLux: ambientSensor.lux,
+            updatedAt: Date()
+        ))
     }
 
     deinit {
@@ -500,6 +829,11 @@ final class AppModel: ObservableObject {
         static let bed = "bedMinutes"
         static let strength = "nightStrength"
         static let colorAppBypass = "colorAppBypass"
+        static let darkroomEnabled = "darkroomEnabled"
+        static let hardwareDimmingEnabled = "hardwareDimmingEnabled"
+        static let bradfordColorMathEnabled = "bradfordColorMathEnabled"
+        static let perDisplayBypassEnabled = "perDisplayBypassEnabled"
+        static let ambientFusionEnabled = "ambientFusionEnabled"
         static let additionalColorApps = "additionalColorApps"
         static let didShowSetup = "didShowSetup"
     }

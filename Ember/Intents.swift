@@ -89,6 +89,17 @@ struct NightNowIntent: AppIntent {
     }
 }
 
+struct ToggleDarkroomIntent: AppIntent {
+    static let title: LocalizedStringResource = "Toggle Ember Darkroom Mode"
+    static let description = IntentDescription("Switch between pure-red Darkroom mode and your scheduled light.")
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try AppModel.running().toggleDarkroom()
+        return .result()
+    }
+}
+
 struct EmberShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -114,6 +125,12 @@ struct EmberShortcuts: AppShortcutsProvider {
             phrases: ["Start night light in \(.applicationName)"],
             shortTitle: "Start Night",
             systemImageName: "moon.zzz"
+        )
+        AppShortcut(
+            intent: ToggleDarkroomIntent(),
+            phrases: ["Toggle darkroom in \(.applicationName)", "Darkroom mode in \(.applicationName)"],
+            shortTitle: "Darkroom",
+            systemImageName: "eye.slash"
         )
     }
 }
