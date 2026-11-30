@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+STATUS_FILE="${EMBER_STATUS_FILE:-$HOME/Library/Application Support/Ember/status.json}"
+
+usage() {
+  cat <<'EOF'
+Usage: ember <command> [args]
+
+Commands:
+  status [--json]                   Show current Ember status
+  pause [hours|morning]             Pause for N hours (default 1) or until morning
+  resume                            Resume schedule
+  on | off                          Turn Ember on or off
+  night [on|off]                    Start or end Night Light now
+  darkroom [on|off]                 Toggle or set Darkroom (pure red)
+  strength <gentle|standard|deep>   Set night strength preset
+  set <kelvin> [dim]                Set manual warmth (K) and optional dim (0..1)
+  reset                             Clear manual override and return to schedule
+EOF
+}
+
+dispatch() {
+  local url="$1"
+  open -g "$url"
+}
+
+is_positive_number() {
+  [[ "$1" =~ ^([0-9]+(\.[0-9]+)?|\.[0-9]+)$ ]] && awk -v v="$1" 'BEGIN { exit !(v > 0) }'
+}
+
+is_unit_interval() {
+  [[ "$1" =~ ^([0-9]+(\.[0-9]+)?|\.[0-9]+)$ ]] && awk -v v="$1" 'BEGIN { exit !(v >= 0 && v <= 1) }'
+}
+
+cmd_status() {
+  local raw_json=0
+  if [[ $# -gt 0 ]]; then
+    case "$1" in
+      --json) raw_json=1 ;;
+      -h|--help) usage; exit 0 ;;
+      *) echo "Unknown option for status: $1" >&2; exit 1 ;;
+    esac
+  fi
+
+  if [[ ! -f "$STATUS_FILE" ]]; then
+    echo "Ember status not found at: $STATUS_FILE" >&2
+    echo "Is Ember running?" >&2
+    exit 1
+  fi
+
+  if [[ "$raw_json" -eq 1 ]]; then
+    cat "$STATUS_FILE"
+    return 0
+  fi
+
+  python3 - "$STATUS_FILE" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+try:
+    with open(path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+except Exception as exc:
+    print(f"Failed to read Ember status: {exc}", file=sys.stderr)
+    sys.exit(1)
+
+enabled = bool(data.get("enabled", False))
+active = bool(data.get("active", False))
+paused = bool(data.get("paused", False))
+darkroom = bool(data.get("darkroom", False))
+camera_safe = bool(data.get("cameraSafe", False))
+phase = str(data.get("phase", "unknown")).capitalize()
+strength = str(data.get("strength", "standard")).capitalize()
+kelvin = float(data.get("kelvin", 6500))
+dim = float(data.get("dim", 1.0))
+room_lux = data.get("roomLux")
+updated_at = data.get("updatedAt", "")
+
+if not enabled:
+    state = "Off"
+elif darkroom:
+    state = "Darkroom"
+elif paused:
+    state = "Paused"
+elif active:
+    state = "Active"
+else:
+    state = "Standby"
+
+print(f"Ember       {state}")
+print(f"Phase       {phase}")
+print(f"Light       {int(round(kelvin)):,} K · {int(round(dim * 100))}%")
+print(f"Strength    {strength}")
+if camera_safe:
+    print("Camera      Safe bypass active")
+if room_lux is not None:
+    print(f"Room lux    {float(room_lux):.1f} lx")
+if updated_at:
+    print(f"Updated     {updated_at}")
+PY
+}
+
+if [[ $# -lt 1 ]]; then
+  usage >&2
+  exit 1
+fi
+
+command="$1"
+shift
+
+case "$command" in
+  -h|--help|help)
+    usage
+    ;;
+
+  status)
+    cmd_status "$@"
+    ;;
+
+  pause)
+    if [[ $# -eq 0 ]]; then
+      dispatch "ember://pause?hours=1"
+    elif [[ "$1" == "morning" ]]; then
+      dispatch "ember://pause?until=morning"
+    elif is_positive_number "$1"; then
+      dispatch "ember://pause?hours=$1"
+    else
+      echo "Invalid pause duration: $1 (expected positive hours or 'morning')" >&2
+      exit 1
+    fi
+    ;;
+
+  resume)
+    dispatch "ember://resume"
+    ;;
+
+  on)
+    dispatch "ember://on"
+    ;;
+
+  off)
+    dispatch "ember://off"
+    ;;
+
+  night)
+    if [[ $# -eq 0 || "$1" == "on" ]]; then
+      dispatch "ember://night"
+    elif [[ "$1" == "off" ]]; then
+      dispatch "ember://night?on=false"
+    else
+      echo "Invalid argument for night: $1 (expected 'on' or 'off')" >&2
+      exit 1
+    fi
+    ;;
+
+  darkroom)
+    if [[ $# -eq 0 ]]; then
+      dispatch "ember://darkroom"
+    elif [[ "$1" == "on" ]]; then
+      dispatch "ember://darkroom?on=true"
+    elif [[ "$1" == "off" ]]; then
+      dispatch "ember://darkroom?on=false"
+    else
+      echo "Invalid argument for darkroom: $1 (expected 'on' or 'off')" >&2
+      exit 1
+    fi
+    ;;
+
+  strength)
+    if [[ $# -lt 1 ]]; then
+      echo "Missing strength value (expected gentle, standard, or deep)" >&2
+      exit 1
+    fi
+    case "$1" in
+      gentle|standard|deep)
+        dispatch "ember://strength?value=$1"
+        ;;
+      *)
+        echo "Invalid strength: $1 (expected gentle, standard, or deep)" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+
+  set)
+    if [[ $# -lt 1 ]]; then
+      echo "Usage: ember set <kelvin> [dim]" >&2
+      exit 1
+    fi
+    kelvin="$1"
+    if ! is_positive_number "$kelvin"; then
+      echo "Invalid kelvin value: $kelvin" >&2
+      exit 1
+    fi
+    if [[ $# -ge 2 ]]; then
+      dim="$2"
+      if ! is_unit_interval "$dim"; then
+        echo "Invalid dim value: $dim (expected 0..1)" >&2
+        exit 1
+      fi
+      dispatch "ember://set?kelvin=${kelvin}&dim=${dim}"
+    else
+      dispatch "ember://set?kelvin=${kelvin}"
+    fi
+    ;;
+
+  reset)
+    dispatch "ember://reset"
+    ;;
+
+  *)
+    echo "Unknown command: $command" >&2
+    usage >&2
+    exit 1
+    ;;
+esac

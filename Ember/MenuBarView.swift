@@ -176,6 +176,13 @@ struct MenuBarView: View {
                 } else {
                     Button("End Night Light") { model.endNightNow() }
                 }
+                Button(model.darkroomEnabled ? "Turn Off Darkroom" : "Darkroom Mode (Pure Red)") {
+                    model.toggleDarkroom()
+                }
+                .disabled(!model.isActive)
+                if model.manualKelvinOffset != 0 || model.manualDimOffset != 0 {
+                    Button("Reset Manual Offset") { model.resetManualOverride() }
+                }
                 Divider()
                 Button("Quit Ember") { model.quit() }.keyboardShortcut("q", modifiers: .command)
             } label: {
@@ -204,6 +211,18 @@ struct MenuBarView: View {
         if model.isTimedPause {
             return "Paused"
         }
+        if model.peekingTrueColor {
+            return "True color"
+        }
+        if model.darkroomEnabled {
+            return "Darkroom"
+        }
+        if model.activeContextOverride == .cameraSafe {
+            return "Camera-safe"
+        }
+        if case .cinema = model.activeContextOverride {
+            return "Cinema"
+        }
         if model.colorAppName != nil {
             return "True color"
         }
@@ -217,14 +236,26 @@ struct MenuBarView: View {
         if model.needsOnboarding || model.licenseLocked || !model.enabled {
             return "Original display color"
         }
+        if model.peekingTrueColor {
+            return "Release hotkey to return"
+        }
         if let until = model.pausedUntil, model.isTimedPause {
             return "Resumes at \(until.formatted(date: .omitted, time: .shortened))"
         }
         if let name = model.colorAppName {
             return "While \(name) is in front"
         }
+        if model.darkroomEnabled {
+            return "Pure red · zero green/blue"
+        }
+        if let contextLabel = model.activeContextOverride.label {
+            return contextLabel
+        }
         if let until = model.nightUntil {
             return "Night light until \(until.formatted(date: .omitted, time: .shortened))"
+        }
+        if let remaining = model.windDownMinutesRemaining {
+            return "Last \(remaining)m before bed"
         }
         let plan = shown.plan
         if plan.tooShort {
