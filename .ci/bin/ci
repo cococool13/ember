@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+for b in "$(command -v ci 2>/dev/null || true)" "$HOME/.local/bin/ci" "/Users/cococool/.cargo/bin/ci" "$HOME/.cache/ci/bin/ci"; do
+  [ -n "$b" ] && [ -x "$b" ] && exec "$b" "$@"
+done
+os=$(uname -s | tr '[:upper:]' '[:lower:]'); arch=$(uname -m)
+base="${CI_RELEASE_URL:-https://github.com/cococool13/ci/releases/latest/download}"
+cache="$HOME/.cache/ci/bin"; bin="$cache/ci"; tmp="$bin.tmp.$$"
+mkdir -p "$cache"
+curl -fsSL "$base/ci-$os-$arch" -o "$tmp" && curl -fsSL "$base/ci-$os-$arch.sha256" -o "$tmp.sha"
+exp=$(awk '{print $1}' "$tmp.sha"); got=$( (sha256sum "$tmp" 2>/dev/null || shasum -a 256 "$tmp") | awk '{print $1}')
+[ -n "$exp" ] && [ "$exp" = "$got" ] || { rm -f "$tmp" "$tmp.sha"; echo "ci shim: sha256 mismatch" >&2; exit 1; }
+rm -f "$tmp.sha" && chmod +x "$tmp" && mv "$tmp" "$bin" && exec "$bin" "$@"
