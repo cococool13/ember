@@ -31,3 +31,7 @@ cmd = "ci gitleaks"
 [[nightly_stages]]
 name = "gitleaks-full"
 cmd = "ci gitleaks --full"
+
+[[stages]]
+name = "fleet-guard"
+cmd = '[ -f "$HOME/.agents/checks/fleet-agent-guard.py" ] && python3 "$HOME/.agents/checks/fleet-agent-guard.py" --repo . || true'
