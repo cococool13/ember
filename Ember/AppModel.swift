@@ -51,6 +51,43 @@ final class AppModel: ObservableObject {
         didSet { defaults.set(ambientFusionEnabled, forKey: Keys.ambientFusionEnabled); tick() }
     }
 
+    @Published var thermostatEnabled: Bool {
+        didSet {
+            defaults.set(thermostatEnabled, forKey: Keys.thermostatEnabled)
+            if thermostatEnabled {
+                photonSampler.requestPermissionAndStart()
+            } else {
+                photonSampler.stop()
+            }
+            tick()
+        }
+    }
+
+    @Published var apertureModeEnabled: Bool {
+        didSet {
+            defaults.set(apertureModeEnabled, forKey: Keys.apertureModeEnabled)
+            if !apertureModeEnabled {
+                OpticalApertureOverlay.shared.hideAll()
+            }
+            tick()
+        }
+    }
+
+    @Published var dawnBoostEnabled: Bool {
+        didSet {
+            defaults.set(dawnBoostEnabled, forKey: Keys.dawnBoostEnabled)
+            if !dawnBoostEnabled {
+                DawnBoostEngine.shared.stop()
+            }
+            tick()
+        }
+    }
+
+    @Published private(set) var retinalMelanopicEDI: Double = 0
+    @Published private(set) var ceilingMelanopicEDI: Double = 10_000
+    @Published private(set) var dawnBoostIntensity: Double = 0
+    @Published private(set) var circadianTwin: CircadianTwinState = CircadianTwinState.entrained(at: Date())
+
     @Published private(set) var peekingTrueColor = false
     @Published private(set) var manualKelvinOffset = 0.0
     @Published private(set) var manualDimOffset = 0.0
@@ -105,17 +142,23 @@ final class AppModel: ObservableObject {
     let location: LocationService
     let displayManager: DisplayManager
     let ambientSensor: AmbientLightSensor
+    let photonSampler: ScreenPhotonSampler
     let roomSync: RoomLightSync
     let contextMonitor: ContextMonitor
     let rhythm: CircadianRhythm
     let hotkeys: GlobalHotkeys
-    private let fader = DisplayFader()
+    private let fader = DisplayFader(applyMultiDisplay: DisplayEngine.apply)
     private var timer: Timer?
     private var screensAsleep = false
     private var solarCache = Solar.DayCache()
     private var applyingProfile = false
     /// Wake or display reconfiguration invalidates what the fader last wrote.
     private var screenWoke = false
+    private var lastDarkroomState = false
+    private var lastPeekingState = false
+    private var lastContextOverride: ContextOverride = .none
+    private var lastColorAppName: String?
+    private var lastThermostatActive = false
     private var observers: [NSObjectProtocol] = []
     private var cancellables = Set<AnyCancellable>()
     private var lastRenderOptions: DisplayEngine.RenderOptions?
@@ -151,6 +194,7 @@ final class AppModel: ObservableObject {
         location = LocationService(defaults: defaults)
         displayManager = DisplayManager(defaults: defaults)
         ambientSensor = AmbientLightSensor()
+        photonSampler = ScreenPhotonSampler()
         roomSync = RoomLightSync(defaults: defaults)
         contextMonitor = ContextMonitor(defaults: defaults)
         rhythm = CircadianRhythm(defaults: defaults)
@@ -168,6 +212,10 @@ final class AppModel: ObservableObject {
         bradfordColorMathEnabled = defaults.object(forKey: Keys.bradfordColorMathEnabled) as? Bool ?? true
         perDisplayBypassEnabled = defaults.object(forKey: Keys.perDisplayBypassEnabled) as? Bool ?? true
         ambientFusionEnabled = defaults.object(forKey: Keys.ambientFusionEnabled) as? Bool ?? true
+        thermostatEnabled = defaults.object(forKey: Keys.thermostatEnabled) as? Bool ?? false
+        apertureModeEnabled = defaults.object(forKey: Keys.apertureModeEnabled) as? Bool ?? false
+        dawnBoostEnabled = defaults.object(forKey: Keys.dawnBoostEnabled) as? Bool ?? true
+        circadianTwin = CircadianTwinState.entrained(at: Date(), wakeHour: Double(wake.minutes) / 60.0)
         additionalColorApps = defaults.dictionary(forKey: Keys.additionalColorApps) as? [String: String] ?? [:]
         state = Schedule.state(now: Date(), wake: wake, bed: bed, sunrise: nil, sunset: nil, strength: strength)
         let testing = Self.isRunningTests
@@ -255,6 +303,7 @@ final class AppModel: ObservableObject {
         }
         observers.append(launchObserver)
         observe(NotificationCenter.default, NSApplication.didChangeScreenParametersNotification) { [weak self] in
+            DisplayEngine.invalidateDisplayCache()
             self?.displayManager.refreshDisplays()
             self?.screenWoke = true
             self?.tick()
@@ -279,6 +328,9 @@ final class AppModel: ObservableObject {
         displayManager.refreshDisplays()
         rhythm.checkTimezoneJump()
         ambientSensor.start()
+        if thermostatEnabled {
+            photonSampler.start()
+        }
         contextMonitor.start()
         wireSubsystems()
     }
@@ -290,6 +342,7 @@ final class AppModel: ObservableObject {
         }
         displayManager.objectWillChange.receive(on: RunLoop.main).sink { _ in forward() }.store(in: &cancellables)
         ambientSensor.objectWillChange.receive(on: RunLoop.main).sink { _ in forward() }.store(in: &cancellables)
+        photonSampler.objectWillChange.receive(on: RunLoop.main).sink { _ in forward() }.store(in: &cancellables)
         roomSync.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
             self?.objectWillChange.send()
         }.store(in: &cancellables)
@@ -421,6 +474,27 @@ final class AppModel: ObservableObject {
                 darkroomEnabled.toggle()
             }
             CoalHUD.shared.show(HUDMessage(title: darkroomEnabled ? "DARKROOM" : "DARKROOM OFF", lit: true))
+        case let .setThermostat(flag):
+            if let flag {
+                thermostatEnabled = flag
+            } else {
+                thermostatEnabled.toggle()
+            }
+            CoalHUD.shared.show(HUDMessage(title: thermostatEnabled ? "THERMOSTAT ON" : "THERMOSTAT OFF", subtitle: "Closed-loop m-EDI", lit: thermostatEnabled))
+        case let .setAperture(flag):
+            if let flag {
+                apertureModeEnabled = flag
+            } else {
+                apertureModeEnabled.toggle()
+            }
+            CoalHUD.shared.show(HUDMessage(title: apertureModeEnabled ? "APERTURES ON" : "APERTURES OFF", subtitle: "True-color window holes", lit: apertureModeEnabled))
+        case let .setDawnBoost(flag):
+            if let flag {
+                dawnBoostEnabled = flag
+            } else {
+                dawnBoostEnabled.toggle()
+            }
+            CoalHUD.shared.show(HUDMessage(title: dawnBoostEnabled ? "DAWN BOOST ON" : "DAWN BOOST OFF", subtitle: "Morning XDR EDR", lit: dawnBoostEnabled))
         case let .setManual(kelvin, dim):
             if let kelvin {
                 manualKelvinOffset = min(1200, max(-1200, kelvin - state.kelvin))
@@ -459,6 +533,9 @@ final class AppModel: ObservableObject {
         timer = nil
         if !Self.isRunningTests {
             ambientSensor.stop()
+            photonSampler.stop()
+            OpticalApertureOverlay.shared.hideAll()
+            DawnBoostEngine.shared.stop()
             fader.release(animated: false)
         }
     }
@@ -468,6 +545,9 @@ final class AppModel: ObservableObject {
         screenWoke = true
         if !Self.isRunningTests {
             ambientSensor.start()
+            if thermostatEnabled {
+                photonSampler.start()
+            }
             location.refresh()
         }
         tick()
@@ -597,6 +677,9 @@ final class AppModel: ObservableObject {
         guard !quitting else { return }
         quitting = true
         timer?.invalidate()
+        photonSampler.stop()
+        OpticalApertureOverlay.shared.hideAll()
+        DawnBoostEngine.shared.stop()
         fader.release(seconds: DisplayFader.quitSeconds) {
             // Let the panel finish closing, even when there was nothing to fade.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
@@ -681,6 +764,8 @@ final class AppModel: ObservableObject {
         }
         guard isActive else {
             fader.release(animated: true)
+            OpticalApertureOverlay.shared.hideAll()
+            DawnBoostEngine.shared.stop()
             writeStatusSnapshot()
             return
         }
@@ -688,36 +773,101 @@ final class AppModel: ObservableObject {
         if FluxGuard.quitIfRunning() {
             fluxQuit = true
         }
-        var target = activeContextOverride.target ?? DisplayEngine.Target(state)
-        if let lux = ambientSensor.lux, activeContextOverride == .none {
-            target = AmbientFusion.adjust(target: target, phase: state.phase, lux: lux, enabled: ambientFusionEnabled)
-        }
-        if manualKelvinOffset != 0 || manualDimOffset != 0 {
-            target = DisplayEngine.Target(
-                kelvin: min(Schedule.dayKelvin, max(1200, target.kelvin + manualKelvinOffset)),
-                dim: min(1, max(0.2, target.dim + manualDimOffset))
+        // Step the Forger-Jewett-Kronauer Circadian Twin forward using measured m-EDI.
+        let elapsedTwinHours = now.timeIntervalSince(circadianTwin.timestamp) / 3600.0
+        if elapsedTwinHours > 1.0 / 60.0 && elapsedTwinHours < 48.0 {
+            let ambientMEDI = ambientSensor.spectralSample?.melanopicEDI ?? (ambientSensor.lux.map { $0 * 0.62 } ?? 0.0)
+            circadianTwin = CircadianTwin.step(
+                state: circadianTwin,
+                melanopicLux: max(ambientMEDI, retinalMelanopicEDI),
+                durationHours: elapsedTwinHours
             )
         }
-        if peekingTrueColor {
-            target = .neutral
-        }
+        let frontApp = NSWorkspace.shared.frontmostApplication
         let bypassDisplayID = (colorAppBypass && colorAppName != nil)
-            ? displayManager.displayIDForFrontmostApp(NSWorkspace.shared.frontmostApplication)
+            ? displayManager.displayIDForFrontmostApp(frontApp)
             : nil
+
+        let displayInputs: [PhotonDisplayInput] = displayManager.displays.map { display in
+            PhotonDisplayInput(
+                id: display.id,
+                primaries: display.primaries,
+                override: display.override,
+                estimatedMaxNits: HardwareBrightnessController.shared.estimatedCurrentNits(for: display.id),
+                screenSample: photonSampler.samples[display.id]
+            )
+        }
+        let kernelInputs = PhotonKernelInputs(
+            now: now,
+            calendar: .current,
+            enabled: enabled,
+            isPaused: isPaused,
+            peekingTrueColor: peekingTrueColor,
+            darkroomEnabled: darkroomEnabled,
+            bradfordEnabled: bradfordColorMathEnabled,
+            hardwareDimmingEnabled: hardwareDimmingEnabled,
+            thermostatEnabled: thermostatEnabled,
+            ambientFusionEnabled: ambientFusionEnabled,
+            dawnBoostEnabled: dawnBoostEnabled,
+            perDisplayBypassEnabled: perDisplayBypassEnabled,
+            colorAppActive: colorAppName != nil,
+            colorBypassDisplayID: bypassDisplayID,
+            wake: effectiveTimes.wake,
+            bed: effectiveTimes.bed,
+            sunrise: solar?.sunrise,
+            sunset: solar?.sunset,
+            strength: strength,
+            nightNowActive: nightUntil != nil,
+            contextOverride: activeContextOverride,
+            manualKelvinOffset: manualKelvinOffset,
+            manualDimOffset: manualDimOffset,
+            roomSample: ambientSensor.spectralSample ?? ambientSensor.lux.map { AmbientSpectralSample.from(lux: $0) },
+            twin: circadianTwin,
+            edrHeadroom: DawnBoostEngine.currentEDRHeadroom(),
+            displays: displayInputs
+        )
+        let plan = PhotonKernel.evaluate(kernelInputs)
+        let darkroom = darkroomEnabled && !peekingTrueColor
+        let darkroomMix = darkroom ? 1.0 : 0.0
+        let target = DisplayEngine.Target(
+            kelvin: plan.baseTarget.kelvin,
+            dim: plan.baseTarget.dim,
+            darkroomMix: darkroomMix
+        )
+
+        if abs(retinalMelanopicEDI - plan.estimatedTotalMEDI) >= 0.25 {
+            retinalMelanopicEDI = plan.estimatedTotalMEDI
+        }
+        if ceilingMelanopicEDI != plan.ceilingMEDI {
+            ceilingMelanopicEDI = plan.ceilingMEDI
+        }
+        if abs(dawnBoostIntensity - plan.dawnBoostIntensity) >= 0.01 {
+            dawnBoostIntensity = plan.dawnBoostIntensity
+        }
+
         var perDisplayTargets: [CGDirectDisplayID: DisplayEngine.Target] = [:]
         var primariesMap: [CGDirectDisplayID: DisplayPrimaries] = [:]
+        var anyThermostatAction = false
         for display in displayManager.displays {
             primariesMap[display.id] = display.primaries
-            perDisplayTargets[display.id] = displayManager.effectiveTarget(
-                for: display.id,
-                baseTarget: target,
-                colorBypassDisplayID: bypassDisplayID,
-                perDisplayBypass: perDisplayBypassEnabled,
-                colorAppActive: colorAppName != nil
-            )
+            if let dPlan = plan.displayPlans[display.id] {
+                let dMix = (darkroom && !DisplayEngine.isNeutral(dPlan.target)) ? 1.0 : 0.0
+                perDisplayTargets[display.id] = DisplayEngine.Target(
+                    kelvin: dPlan.target.kelvin,
+                    dim: dPlan.target.dim,
+                    darkroomMix: dMix
+                )
+                if dPlan.glareClamped || dPlan.darkContentRelief {
+                    anyThermostatAction = true
+                }
+            } else {
+                perDisplayTargets[display.id] = target
+            }
         }
+        // Keep RenderOptions.darkroom = false so DisplayFader smoothly cross-fades
+        // `darkroomMix` (0...1) at 120 Hz instead of snapping green/blue to 0.
         let nextOptions = DisplayEngine.RenderOptions(
-            darkroom: darkroomEnabled && !peekingTrueColor,
+            darkroom: false,
             useBradford: bradfordColorMathEnabled,
             useHardwareDimming: hardwareDimmingEnabled,
             perDisplayTargets: perDisplayTargets,
@@ -727,17 +877,38 @@ final class AppModel: ObservableObject {
             lastRenderOptions = nextOptions
             DisplayEngine.configure(nextOptions)
         }
-        if woke {
-            fader.snap(target)
+        let transitionStyle: DisplayEngine.TransitionStyle
+        if peekingTrueColor != lastPeekingState {
+            transitionStyle = .peek
+        } else if darkroom != lastDarkroomState
+            || activeContextOverride != lastContextOverride
+            || colorAppName != lastColorAppName
+        {
+            transitionStyle = .modeSwitch
+        } else if anyThermostatAction || lastThermostatActive {
+            transitionStyle = .thermostat
         } else {
-            fader.show(target)
+            transitionStyle = .standard
         }
-        let roomCommand = RoomLightCommand(
-            kelvin: target.kelvin,
-            dim: target.dim,
-            phase: state.phase,
+        lastPeekingState = peekingTrueColor
+        lastDarkroomState = darkroom
+        lastContextOverride = activeContextOverride
+        lastColorAppName = colorAppName
+        lastThermostatActive = anyThermostatAction
+
+        if woke {
+            fader.snap(target, perDisplay: perDisplayTargets)
+        } else {
+            fader.show(target, perDisplay: perDisplayTargets, style: transitionStyle)
+        }
+        OpticalApertureOverlay.shared.update(
+            active: apertureModeEnabled && colorAppName != nil && !peekingTrueColor,
+            apertureAppPID: frontApp?.processIdentifier,
+            target: target,
             darkroom: darkroomEnabled && !peekingTrueColor
         )
+        DawnBoostEngine.shared.update(intensity: plan.dawnBoostIntensity)
+        let roomCommand = plan.roomCommand
         if lastRoomCommand != roomCommand {
             lastRoomCommand = roomCommand
             roomSync.sync(roomCommand)
@@ -764,6 +935,11 @@ final class AppModel: ObservableObject {
             paused: isPaused,
             cameraSafe: activeContextOverride == .cameraSafe,
             roomLux: ambientSensor.lux,
+            roomCCT: ambientSensor.spectralSample?.cctKelvin,
+            retinalMelanopicEDI: retinalMelanopicEDI,
+            estimatedDLMOHour: circadianTwin.estimatedDLMOHour(),
+            dawnBoostIntensity: dawnBoostIntensity,
+            writePath: DisplayEngine.lastWritePath.rawValue,
             updatedAt: Date()
         ))
     }
@@ -834,6 +1010,9 @@ final class AppModel: ObservableObject {
         static let bradfordColorMathEnabled = "bradfordColorMathEnabled"
         static let perDisplayBypassEnabled = "perDisplayBypassEnabled"
         static let ambientFusionEnabled = "ambientFusionEnabled"
+        static let thermostatEnabled = "thermostatEnabled"
+        static let apertureModeEnabled = "apertureModeEnabled"
+        static let dawnBoostEnabled = "dawnBoostEnabled"
         static let additionalColorApps = "additionalColorApps"
         static let didShowSetup = "didShowSetup"
     }

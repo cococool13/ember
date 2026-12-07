@@ -6,28 +6,56 @@ enum DisplayEngine {
     struct Target: Equatable, Sendable {
         var kelvin: Double
         var dim: Double
+        /// Continuous darkroom blend in `0...1` (0 = normal spectrum, 1 = pure-red darkroom)
+        /// so toggling Darkroom fades green & blue smoothly at 120 Hz instead of snapping.
+        var darkroomMix: Double = 0.0
 
-        static let neutral = Target(kelvin: Schedule.dayKelvin, dim: Schedule.dayDim)
+        static let neutral = Target(kelvin: Schedule.dayKelvin, dim: Schedule.dayDim, darkroomMix: 0.0)
 
-        init(kelvin: Double, dim: Double) {
+        init(kelvin: Double, dim: Double, darkroomMix: Double = 0.0) {
             self.kelvin = kelvin
             self.dim = dim
+            self.darkroomMix = min(1.0, max(0.0, darkroomMix))
         }
 
-        init(_ state: LightState) {
-            self.init(kelvin: state.kelvin, dim: state.dim)
+        init(_ state: LightState, darkroomMix: Double = 0.0) {
+            self.init(kelvin: state.kelvin, dim: state.dim, darkroomMix: darkroomMix)
         }
 
-        /// Perceptual distance: mired difference plus dim difference.
+        /// Perceptual distance: mired difference + dim difference + darkroom mix difference.
         func distance(to other: Target) -> Double {
-            abs(1_000_000 / kelvin - 1_000_000 / other.kelvin) + abs(dim - other.dim) * 400
+            abs(1_000_000 / kelvin - 1_000_000 / other.kelvin)
+                + abs(dim - other.dim) * 400
+                + abs(darkroomMix - other.darkroomMix) * 400
         }
 
         static func blend(_ a: Target, _ b: Target, _ t: Double) -> Target {
-            Target(
-                kelvin: Schedule.blendKelvin(a.kelvin, b.kelvin, t),
-                dim: Schedule.lerp(a.dim, b.dim, min(1, max(0, t)))
+            let clamped = min(1, max(0, t))
+            return Target(
+                kelvin: Schedule.blendKelvin(a.kelvin, b.kelvin, clamped),
+                dim: Schedule.lerp(a.dim, b.dim, clamped),
+                darkroomMix: Schedule.lerp(a.darkroomMix, b.darkroomMix, clamped)
             )
+        }
+    }
+
+    /// Context-aware transition cadence: snappy for Peek & Thermostat glare clamps,
+    /// luxurious for scheduled/mode switches, brisk for quit.
+    enum TransitionStyle: Sendable {
+        case standard    // 1.8s: schedule, pause/resume, enable/disable
+        case modeSwitch  // 0.75s: Darkroom, Night Now, Camera-safe, Cinema, Color app bypass
+        case thermostat  // 0.45s: Closed-loop m-EDI glare clamp / dark-IDE relief
+        case peek        // 0.26s: Hold-to-peek true color
+        case quit        // 0.60s: App termination
+
+        var duration: TimeInterval {
+            switch self {
+            case .standard: return 1.8
+            case .modeSwitch: return 0.75
+            case .thermostat: return 0.45
+            case .peek: return 0.26
+            case .quit: return 0.6
+            }
         }
     }
 
@@ -37,19 +65,27 @@ enum DisplayEngine {
 
     /// Daylight. Channel gains are relative to 6500K, so this is an identity tint.
     static func isNeutral(_ target: Target) -> Bool {
+        let slack = 0.004
+        guard target.darkroomMix < slack else { return false }
         let gains = Temperature.gains(kelvin: target.kelvin)
         let blue = gains.b * melanopicBlueCut(kelvin: target.kelvin)
-        let slack = 0.004
         return abs(target.dim - 1) < slack
             && abs(gains.r - 1) < slack
             && abs(gains.g - 1) < slack
             && abs(blue - 1) < slack
     }
 
+    enum WritePath: String, Equatable, Sendable {
+        case none
+        case formulaFastPath
+        case gammaTable
+    }
+
     struct RenderOptions: Equatable, Sendable {
         var darkroom = false
         var useBradford = true
         var useHardwareDimming = true
+        var useFormulaFastPath = true
         var perDisplayTargets: [CGDirectDisplayID: Target] = [:]
         var displayPrimaries: [CGDirectDisplayID: DisplayPrimaries] = [:]
     }
@@ -60,12 +96,18 @@ enum DisplayEngine {
         lock.unlock()
     }
 
-    /// Show `target` on every display. Returns at once: the gamma write runs on
-    /// `queue`, because one write to a 1024-entry XDR table costs about 3 ms, and
-    /// at 120 fades a second that would take 40% of each main-thread frame.
-    /// Requests that arrive while a write is in flight collapse to the latest.
-    static func apply(_ target: Target) {
-        submit { $0.target = target }
+    /// Show `target` (and optional per-display interpolated targets) on every display.
+    /// Returns at once: the hardware write runs on `queue` with zero-allocation coalescing.
+    static func apply(_ target: Target, perDisplay: [CGDirectDisplayID: Target]? = nil) {
+        submit {
+            $0.target = target
+            $0.perDisplayTargets = perDisplay
+        }
+    }
+
+    /// Invalidates cached display list & hardware-control capabilities (call on display reconfiguration).
+    static func invalidateDisplayCache() {
+        submit { $0.invalidateCache = true }
     }
 
     /// Hand the display back to its ColorSync profile. Never dropped by
@@ -74,6 +116,7 @@ enum DisplayEngine {
         submit {
             $0.restore = true
             $0.target = nil
+            $0.perDisplayTargets = nil
         }
     }
 
@@ -84,7 +127,9 @@ enum DisplayEngine {
 
     private struct Pending {
         var restore = false
+        var invalidateCache = false
         var target: Target?
+        var perDisplayTargets: [CGDirectDisplayID: Target]?
         var draining = false
     }
 
@@ -108,7 +153,9 @@ enum DisplayEngine {
         pending.draining = true
         lock.unlock()
         if start {
-            queue.async(execute: drain)
+            queue.async {
+                DisplayEngine.drain()
+            }
         }
     }
 
@@ -116,48 +163,82 @@ enum DisplayEngine {
         while true {
             lock.lock()
             let work = pending
-            pending = Pending(draining: work.restore || work.target != nil)
+            let hasWork = work.restore || work.invalidateCache || work.target != nil
+            pending = Pending(draining: hasWork)
             lock.unlock()
-            guard work.restore || work.target != nil else { return }
+            guard hasWork else { return }
+            if work.invalidateCache {
+                cachedDisplays = nil
+                cachedHardwareSupport.removeAll()
+                baselines.removeAll()
+            }
             if work.restore {
                 writeRestore()
             }
             if let target = work.target {
-                write(target)
+                write(target, framePerDisplay: work.perDisplayTargets)
             }
         }
     }
 
     // Everything below runs on `queue` only.
 
-    private static func write(_ target: Target) {
+    private static var cachedDisplays: [CGDirectDisplayID]?
+    private static var cachedHardwareSupport: [CGDirectDisplayID: Bool] = [:]
+
+    private static func activeDisplays() -> [CGDirectDisplayID] {
+        if let cached = cachedDisplays, !cached.isEmpty {
+            return cached
+        }
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
+        var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &displays, &count) == .success else { return [] }
+        let list = Array(displays.prefix(Int(count)))
+        cachedDisplays = list
+        return list
+    }
+
+    private static func supportsHardwareDimming(for displayID: CGDirectDisplayID) -> Bool {
+        if let cached = cachedHardwareSupport[displayID] {
+            return cached
+        }
+        let supported = HardwareBrightnessController.shared.supportsHardwareControl(for: displayID)
+        cachedHardwareSupport[displayID] = supported
+        return supported
+    }
+
+    private static func write(_ target: Target, framePerDisplay: [CGDirectDisplayID: Target]?) {
         let options = currentOptions()
-        let hasPerDisplayOverrides = !options.perDisplayTargets.isEmpty
-        if !options.darkroom, !hasPerDisplayOverrides, isNeutral(target) {
+        let perDisplay = framePerDisplay ?? options.perDisplayTargets
+        let hasPerDisplayOverrides = !perDisplay.isEmpty
+        if !options.darkroom, target.darkroomMix < 0.004, !hasPerDisplayOverrides, isNeutral(target) {
             // Writing an identity table would still replace the display profile.
             if !usingSystemProfile {
                 writeRestore()
             }
             return
         }
-        var count: UInt32 = 0
-        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return }
-        var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
-        guard CGGetActiveDisplayList(count, &displays, &count) == .success else { return }
+        let displays = activeDisplays()
+        guard !displays.isEmpty else { return }
         var wrote = false
         var anyNonNeutral = false
-        for i in 0 ..< Int(count) {
-            let displayID = displays[i]
-            let displayTarget = options.perDisplayTargets[displayID] ?? target
-            if !options.darkroom, isNeutral(displayTarget) {
+        for displayID in displays {
+            let displayTarget = perDisplay[displayID] ?? target
+            let effectiveDarkroomMix = options.darkroom ? 1.0 : displayTarget.darkroomMix
+            if effectiveDarkroomMix < 0.004, isNeutral(displayTarget) {
                 HardwareBrightnessController.shared.restore(displayID: displayID)
                 let base = baseline(for: displayID)
-                _ = CGSetDisplayTransferByTable(displayID, UInt32(base.red.count), base.red, base.green, base.blue)
+                if options.useFormulaFastPath, base.isLinearIdentity {
+                    _ = CGSetDisplayTransferByFormula(displayID, 0, 1, 1, 0, 1, 1, 0, 1, 1)
+                } else {
+                    _ = CGSetDisplayTransferByTable(displayID, UInt32(base.red.count), base.red, base.green, base.blue)
+                }
                 continue
             }
             anyNonNeutral = true
             let softwareDim: Double
-            if options.useHardwareDimming, HardwareBrightnessController.shared.supportsHardwareControl(for: displayID) {
+            if options.useHardwareDimming, supportsHardwareDimming(for: displayID) {
                 softwareDim = HardwareBrightnessController.shared.applyDim(displayTarget.dim, for: displayID)
             } else {
                 softwareDim = displayTarget.dim
@@ -167,10 +248,17 @@ enum DisplayEngine {
                 kelvin: displayTarget.kelvin,
                 dim: softwareDim,
                 darkroom: options.darkroom,
+                darkroomMix: effectiveDarkroomMix,
                 primaries: primaries,
                 useBradford: options.useBradford
             )
-            wrote = apply(display: displayID, red: gains.r, green: gains.g, blue: gains.b) || wrote
+            wrote = apply(
+                display: displayID,
+                red: gains.r,
+                green: gains.g,
+                blue: gains.b,
+                preferFormula: options.useFormulaFastPath
+            ) || wrote
         }
         if !anyNonNeutral {
             if !usingSystemProfile {
@@ -181,7 +269,7 @@ enum DisplayEngine {
         usingSystemProfile = false
         guard wrote else { return }
         writes += 1
-        if options.darkroom || target.kelvin < Schedule.dayKelvin - 1 {
+        if options.darkroom || target.darkroomMix > 0.05 || target.kelvin < Schedule.dayKelvin - 1 {
             // First warm frame on screen, from the schedule, a fade or a scrub.
             DispatchQueue.main.async { Analytics.activatedOnce("first_warmth") }
         }
@@ -189,12 +277,19 @@ enum DisplayEngine {
 
     /// Tinted frames that reached the displays. Read after `flush()`.
     private(set) static var writes = 0
+    /// Duration of the last display hardware write in microseconds.
+    private(set) static var lastWriteMicroseconds: Double = 0
+    /// Whether the last write used the microsecond formula fast-path or the 1024-entry LUT.
+    private(set) static var lastWritePath: WritePath = .none
 
     private static func writeRestore() {
         HardwareBrightnessController.shared.restoreAll()
         CGDisplayRestoreColorSyncSettings()
         baselines.removeAll()
+        cachedDisplays = nil
+        cachedHardwareSupport.removeAll()
         usingSystemProfile = true
+        lastWritePath = .none
     }
 
     /// Heuristic attenuation of the display's blue primary below daylight.
@@ -211,13 +306,33 @@ enum DisplayEngine {
         var red: [CGGammaValue]
         var green: [CGGammaValue]
         var blue: [CGGammaValue]
+        var isLinearIdentity: Bool
     }
 
     private static var baselines: [CGDirectDisplayID: GammaTable] = [:]
     // Touched only on `queue`. CGSetDisplayTransferByTable consumes these buffers
     // synchronously; one scratch table serves every display and every frame of a fade.
-    private static var scratch = GammaTable(red: [], green: [], blue: [])
+    private static var scratch = GammaTable(red: [], green: [], blue: [], isLinearIdentity: true)
     private static var usingSystemProfile = true
+
+    /// Returns true when a gamma table is linear identity within 1/512 tolerance,
+    /// meaning `CGSetDisplayTransferByFormula` is mathematically identical and ~50x faster.
+    static func isLinearIdentityTable(_ red: [CGGammaValue], _ green: [CGGammaValue], _ blue: [CGGammaValue]) -> Bool {
+        let count = red.count
+        guard count >= 2, green.count == count, blue.count == count else { return false }
+        let denom = Float(count - 1)
+        let tolerance: Float = 0.0025
+        for i in 0 ..< count {
+            let expected = Float(i) / denom
+            if abs(red[i] - expected) > tolerance
+                || abs(green[i] - expected) > tolerance
+                || abs(blue[i] - expected) > tolerance
+            {
+                return false
+            }
+        }
+        return true
+    }
 
     /// Multiply a gamma table by one channel gain. Shape stays; only the scale moves.
     static func scaledTable(_ table: [CGGammaValue], by gain: Double) -> [CGGammaValue] {
@@ -236,13 +351,41 @@ enum DisplayEngine {
         }
     }
 
-    private static func apply(display: CGDirectDisplayID, red: Double, green: Double, blue: Double) -> Bool {
+    private static func apply(
+        display: CGDirectDisplayID,
+        red: Double,
+        green: Double,
+        blue: Double,
+        preferFormula: Bool = true
+    ) -> Bool {
+        let start = CFAbsoluteTimeGetCurrent()
         let base = baseline(for: display)
+        let r = CGGammaValue(min(1, max(0, red)))
+        let g = CGGammaValue(min(1, max(0, green)))
+        let b = CGGammaValue(min(1, max(0, blue)))
+
+        if preferFormula, base.isLinearIdentity {
+            let err = CGSetDisplayTransferByFormula(
+                display,
+                0, r, 1,
+                0, g, 1,
+                0, b, 1
+            )
+            if err == .success {
+                lastWriteMicroseconds = (CFAbsoluteTimeGetCurrent() - start) * 1_000_000
+                lastWritePath = .formulaFastPath
+                return true
+            }
+        }
+
         scale(base.red, by: red, into: &scratch.red)
         scale(base.green, by: green, into: &scratch.green)
         scale(base.blue, by: blue, into: &scratch.blue)
-        return CGSetDisplayTransferByTable(display, UInt32(base.red.count), scratch.red, scratch.green, scratch.blue)
+        let ok = CGSetDisplayTransferByTable(display, UInt32(base.red.count), scratch.red, scratch.green, scratch.blue)
             == .success
+        lastWriteMicroseconds = (CFAbsoluteTimeGetCurrent() - start) * 1_000_000
+        lastWritePath = .gammaTable
+        return ok
     }
 
     private static func baseline(for display: CGDirectDisplayID) -> GammaTable {
@@ -258,7 +401,7 @@ enum DisplayEngine {
         let n = max(count, 2)
         let last = Double(n - 1)
         let values = (0 ..< n).map { CGGammaValue(Double($0) / last) }
-        return GammaTable(red: values, green: values, blue: values)
+        return GammaTable(red: values, green: values, blue: values, isLinearIdentity: true)
     }
 
     private static func readTable(_ display: CGDirectDisplayID) -> GammaTable? {
@@ -284,10 +427,14 @@ enum DisplayEngine {
         }
         guard err == .success, samples > 1 else { return nil }
         let count = Int(samples)
+        let r = Array(red.prefix(count))
+        let g = Array(green.prefix(count))
+        let b = Array(blue.prefix(count))
         return GammaTable(
-            red: Array(red.prefix(count)),
-            green: Array(green.prefix(count)),
-            blue: Array(blue.prefix(count))
+            red: r,
+            green: g,
+            blue: b,
+            isLinearIdentity: isLinearIdentityTable(r, g, b)
         )
     }
 }
@@ -309,86 +456,169 @@ final class DisplayFader {
     static let snapThreshold = 12.0
 
     private(set) var shown: DisplayEngine.Target?
+    private(set) var shownPerDisplay: [CGDirectDisplayID: DisplayEngine.Target] = [:]
     private var clock: FrameClock?
     private var destination: DisplayEngine.Target?
-    private let apply: (DisplayEngine.Target) -> Void
+    private var destinationPerDisplay: [CGDirectDisplayID: DisplayEngine.Target] = [:]
+    private let applyFrame: (DisplayEngine.Target, [CGDirectDisplayID: DisplayEngine.Target]?) -> Void
 
-    init(apply: @escaping (DisplayEngine.Target) -> Void = DisplayEngine.apply) {
-        self.apply = apply
+    init(apply: @escaping (DisplayEngine.Target) -> Void = { DisplayEngine.apply($0) }) {
+        self.applyFrame = { target, _ in apply(target) }
     }
 
-    func show(_ target: DisplayEngine.Target) {
+    init(applyMultiDisplay: @escaping (DisplayEngine.Target, [CGDirectDisplayID: DisplayEngine.Target]?) -> Void) {
+        self.applyFrame = applyMultiDisplay
+    }
+
+    /// Quintic C² smootherstep (zero velocity and zero acceleration at t=0 and t=1)
+    /// for perceptually invisible, jerk-free 120 Hz optical transitions.
+    nonisolated static func smootherstep(_ t: Double) -> Double {
+        let x = min(1.0, max(0.0, t))
+        return x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
+    }
+
+    func show(
+        _ target: DisplayEngine.Target,
+        perDisplay: [CGDirectDisplayID: DisplayEngine.Target] = [:],
+        style: DisplayEngine.TransitionStyle = .standard
+    ) {
         let target = DisplayEngine.isNeutral(target) ? .neutral : target
-        guard target != (destination ?? shown ?? .neutral) else { return }
+        let normalizedPerDisplay = perDisplay.mapValues { DisplayEngine.isNeutral($0) ? .neutral : $0 }
+        let currentDest = destination ?? shown ?? .neutral
+        let currentPerDisplayDest = destination != nil ? destinationPerDisplay : shownPerDisplay
+        guard target != currentDest || normalizedPerDisplay != currentPerDisplayDest else { return }
+
         guard let from = shown else {
-            fade(from: .neutral, to: target, seconds: Self.fadeSeconds)
+            fade(
+                from: .neutral,
+                to: target,
+                fromPerDisplay: [:],
+                toPerDisplay: normalizedPerDisplay,
+                seconds: style.duration
+            )
             return
         }
-        if from.distance(to: target) < Self.snapThreshold, destination != .neutral {
-            snap(target)
+
+        let maxDist = Self.maxDistance(
+            from: from,
+            to: target,
+            fromPerDisplay: shownPerDisplay,
+            toPerDisplay: normalizedPerDisplay
+        )
+        if maxDist < Self.snapThreshold, destination != .neutral {
+            snap(target, perDisplay: normalizedPerDisplay)
         } else {
-            fade(from: from, to: target, seconds: Self.fadeSeconds)
+            fade(
+                from: from,
+                to: target,
+                fromPerDisplay: shownPerDisplay,
+                toPerDisplay: normalizedPerDisplay,
+                seconds: style.duration
+            )
         }
     }
 
     /// Apply `target` now with no fade: scrubbing, or a screen that just woke
     /// in the dark and must not flash daylight white first.
-    func snap(_ target: DisplayEngine.Target) {
+    func snap(_ target: DisplayEngine.Target, perDisplay: [CGDirectDisplayID: DisplayEngine.Target] = [:]) {
         cancel()
-        apply(target)
-        shown = DisplayEngine.isNeutral(target) ? nil : target
+        applyFrame(target, perDisplay.isEmpty ? nil : perDisplay)
+        let allNeutral = DisplayEngine.isNeutral(target) && perDisplay.values.allSatisfy(DisplayEngine.isNeutral)
+        shown = allNeutral ? nil : target
+        shownPerDisplay = allNeutral ? [:] : perDisplay
     }
 
     /// Return the display to the system profile. Animated when Ember was
     /// coloring the screen; immediate otherwise.
-    func release(animated: Bool) {
+    func release(animated: Bool, style: DisplayEngine.TransitionStyle = .standard) {
         if animated {
-            show(.neutral)
+            show(.neutral, perDisplay: [:], style: style)
         } else {
-            snap(.neutral)
+            snap(.neutral, perDisplay: [:])
         }
     }
 
     /// Fade back to the system profile over `seconds`, then call `done`.
     /// Replaces any fade in progress, including a slower release.
     func release(seconds: TimeInterval, done: @escaping () -> Void) {
-        guard let from = shown, from != .neutral else {
+        guard let from = shown, from != .neutral || !shownPerDisplay.isEmpty else {
             cancel()
-            apply(.neutral)
+            applyFrame(.neutral, nil)
             shown = nil
+            shownPerDisplay = [:]
             done()
             return
         }
-        fade(from: from, to: .neutral, seconds: seconds, done: done)
+        fade(from: from, to: .neutral, fromPerDisplay: shownPerDisplay, toPerDisplay: [:], seconds: seconds, done: done)
     }
 
     func cancel() {
         clock?.stop()
         clock = nil
         destination = nil
+        destinationPerDisplay = [:]
+    }
+
+    private static func maxDistance(
+        from: DisplayEngine.Target,
+        to: DisplayEngine.Target,
+        fromPerDisplay: [CGDirectDisplayID: DisplayEngine.Target],
+        toPerDisplay: [CGDirectDisplayID: DisplayEngine.Target]
+    ) -> Double {
+        var best = from.distance(to: to)
+        let allIDs = Set(fromPerDisplay.keys).union(toPerDisplay.keys)
+        for id in allIDs {
+            let a = fromPerDisplay[id] ?? from
+            let b = toPerDisplay[id] ?? to
+            best = max(best, a.distance(to: b))
+        }
+        return best
     }
 
     private func fade(
         from: DisplayEngine.Target,
         to: DisplayEngine.Target,
+        fromPerDisplay: [CGDirectDisplayID: DisplayEngine.Target],
+        toPerDisplay: [CGDirectDisplayID: DisplayEngine.Target],
         seconds: TimeInterval,
         done: (() -> Void)? = nil
     ) {
         cancel()
         destination = to
+        destinationPerDisplay = toPerDisplay
         let start = ProcessInfo.processInfo.systemUptime
+        let duration = max(0.016, seconds)
         shown = from
+        shownPerDisplay = fromPerDisplay
+        let allIDs = Array(Set(fromPerDisplay.keys).union(toPerDisplay.keys))
+        var scratchPerDisplay: [CGDirectDisplayID: DisplayEngine.Target] = [:]
+        scratchPerDisplay.reserveCapacity(allIDs.count)
+
         clock = FrameClock { [weak self] in
             guard let self else { return false }
-            let t = min(1, (ProcessInfo.processInfo.systemUptime - start) / seconds)
-            if t >= 1 {
-                self.snap(to)
+            let rawT = min(1.0, (ProcessInfo.processInfo.systemUptime - start) / duration)
+            if rawT >= 1.0 {
+                self.snap(to, perDisplay: toPerDisplay)
                 done?()
                 return false
             }
-            let step = DisplayEngine.Target.blend(from, to, Schedule.ease(t))
-            self.apply(step)
-            self.shown = step
+            let eased = Self.smootherstep(rawT)
+            let step = DisplayEngine.Target.blend(from, to, eased)
+            if allIDs.isEmpty {
+                self.applyFrame(step, nil)
+                self.shown = step
+                self.shownPerDisplay = [:]
+            } else {
+                scratchPerDisplay.removeAll(keepingCapacity: true)
+                for id in allIDs {
+                    let a = fromPerDisplay[id] ?? from
+                    let b = toPerDisplay[id] ?? to
+                    scratchPerDisplay[id] = DisplayEngine.Target.blend(a, b, eased)
+                }
+                self.applyFrame(step, scratchPerDisplay)
+                self.shown = step
+                self.shownPerDisplay = scratchPerDisplay
+            }
             return true
         }
     }

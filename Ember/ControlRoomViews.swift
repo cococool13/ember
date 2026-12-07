@@ -40,6 +40,12 @@ struct DisplaysControlPane: View {
     @Binding var bradfordColorMathEnabled: Bool
     @Binding var perDisplayBypassEnabled: Bool
     @Binding var darkroomEnabled: Bool
+    var thermostatEnabled: Binding<Bool> = .constant(false)
+    var apertureModeEnabled: Binding<Bool> = .constant(false)
+    var dawnBoostEnabled: Binding<Bool> = .constant(true)
+    var retinalMelanopicEDI: Double = 0
+    var roomCCT: Double? = nil
+    var estimatedDLMOHour: Double? = nil
     var onTogglePin: (String, Bool) -> Void
     var onKelvinOffset: (String, Double) -> Void
     var onDimOffset: (String, Double) -> Void
@@ -80,6 +86,62 @@ struct DisplaysControlPane: View {
                         caption: "Drops green and blue channels to preserve night vision.",
                         isOn: $darkroomEnabled
                     )
+                }
+                .emberCard()
+
+                VStack(alignment: .leading, spacing: 0) {
+                    ControlSectionLabel(title: "Circadian Photonics")
+                        .padding(.bottom, 6)
+
+                    ToggleRow(
+                        title: "Melanopic photon thermostat",
+                        caption: "Samples screen content (32×18) to keep dark mode crisp and clamp white-page glare under CIE S 026 limits.",
+                        isOn: thermostatEnabled
+                    )
+                    ControlDivider()
+                    ToggleRow(
+                        title: "True-color window apertures",
+                        caption: "Keeps color-critical windows 100% D65 P3 while optically warming the surrounding desktop.",
+                        isOn: apertureModeEnabled
+                    )
+                    ControlDivider()
+                    ToggleRow(
+                        title: "Morning XDR dawn boost",
+                        caption: "Uses unused Liquid Retina XDR EDR headroom during your circadian phase-advance window.",
+                        isOn: dawnBoostEnabled
+                    )
+                    ControlDivider()
+                    HStack(spacing: 16) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("RETINAL m-EDI")
+                                .font(Theme.body(10))
+                                .foregroundStyle(Theme.ash2)
+                            Text(String(format: "%.1f lux", retinalMelanopicEDI))
+                                .font(Theme.body(13))
+                        }
+                        if let roomCCT {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("ROOM CCT")
+                                    .font(Theme.body(10))
+                                    .foregroundStyle(Theme.ash2)
+                                Text("\(Int(roomCCT.rounded())) K")
+                                    .font(Theme.body(13))
+                            }
+                        }
+                        if let dlmo = estimatedDLMOHour {
+                            let h = Int(dlmo) % 24
+                            let m = Int((dlmo - floor(dlmo)) * 60)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("EST. DLMO")
+                                    .font(Theme.body(10))
+                                    .foregroundStyle(Theme.ash2)
+                                Text(ClockTime(hour: h, minute: m).label)
+                                    .font(Theme.body(13))
+                            }
+                        }
+                        Spacer()
+                    }
+                    .padding(.top, 10)
                 }
                 .emberCard()
 

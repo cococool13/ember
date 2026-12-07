@@ -9,6 +9,9 @@ enum EmberCommand: Equatable, Sendable {
     case setEnabled(Bool)
     case setStrength(NightStrength)
     case setDarkroom(Bool?)
+    case setThermostat(Bool?)
+    case setAperture(Bool?)
+    case setDawnBoost(Bool?)
     case setManual(kelvin: Double?, dim: Double?)
     case clearManual
     case status
@@ -28,6 +31,11 @@ enum CommandBridge {
         var paused: Bool
         var cameraSafe: Bool
         var roomLux: Double?
+        var roomCCT: Double? = nil
+        var retinalMelanopicEDI: Double? = nil
+        var estimatedDLMOHour: Double? = nil
+        var dawnBoostIntensity: Double? = nil
+        var writePath: String? = nil
         var updatedAt: Date
     }
 
@@ -107,6 +115,33 @@ enum CommandBridge {
                 return nil
             }
             return .setDarkroom(enabled)
+
+        case "thermostat":
+            guard let rawOn = query["on"] else {
+                return .setThermostat(nil)
+            }
+            guard let enabled = parseBool(rawOn) else {
+                return nil
+            }
+            return .setThermostat(enabled)
+
+        case "aperture":
+            guard let rawOn = query["on"] else {
+                return .setAperture(nil)
+            }
+            guard let enabled = parseBool(rawOn) else {
+                return nil
+            }
+            return .setAperture(enabled)
+
+        case "dawn":
+            guard let rawOn = query["on"] else {
+                return .setDawnBoost(nil)
+            }
+            guard let enabled = parseBool(rawOn) else {
+                return nil
+            }
+            return .setDawnBoost(enabled)
 
         case "set":
             var kelvin: Double?

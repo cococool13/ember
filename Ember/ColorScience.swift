@@ -321,32 +321,47 @@ enum ColorScience {
         RGBGains(r: min(1.0, max(0.0, dim)), g: 0.0, b: 0.0)
     }
 
-    /// Unified channel-gain calculation for normal, Bradford, and darkroom rendering modes.
+    /// Unified channel-gain calculation for normal, Bradford, and continuous darkroom transitions.
+    /// `darkroomMix` in `0...1` smoothly cross-fades from normal chromatic adaptation (0) to
+    /// pure-red darkroom (1) at 120 Hz with zero green/blue snap.
     static func channelGains(
         kelvin: Double,
         dim: Double,
         darkroom: Bool,
+        darkroomMix: Double = 0.0,
         primaries: DisplayPrimaries,
         useBradford: Bool
     ) -> RGBGains {
         let clampedDim = min(1.0, max(0.0, dim))
-        if darkroom {
+        let mixAmount = darkroom ? 1.0 : min(1.0, max(0.0, darkroomMix))
+        if mixAmount >= 0.999 {
             return darkroomGains(dim: clampedDim)
         }
+        let normal: RGBGains
         if useBradford {
             let adapted = bradfordGains(kelvin: kelvin, primaries: primaries)
-            return RGBGains(
+            normal = RGBGains(
                 r: adapted.r * clampedDim,
                 g: adapted.g * clampedDim,
                 b: adapted.b * clampedDim
             )
+        } else {
+            let legacy = Temperature.gains(kelvin: kelvin)
+            let blueCut = DisplayEngine.melanopicBlueCut(kelvin: kelvin)
+            normal = RGBGains(
+                r: legacy.r * clampedDim,
+                g: legacy.g * clampedDim,
+                b: legacy.b * blueCut * clampedDim
+            )
         }
-        let legacy = Temperature.gains(kelvin: kelvin)
-        let blueCut = DisplayEngine.melanopicBlueCut(kelvin: kelvin)
+        if mixAmount <= 0.001 {
+            return normal
+        }
+        let redTarget = darkroomGains(dim: clampedDim)
         return RGBGains(
-            r: legacy.r * clampedDim,
-            g: legacy.g * clampedDim,
-            b: legacy.b * blueCut * clampedDim
+            r: normal.r + (redTarget.r - normal.r) * mixAmount,
+            g: normal.g + (redTarget.g - normal.g) * mixAmount,
+            b: normal.b + (redTarget.b - normal.b) * mixAmount
         )
     }
 
