@@ -72,10 +72,17 @@ final class HardwareBrightnessController: @unchecked Sendable {
         UInt32
     ) -> IOReturn
 
+    private typealias CoreDisplayGetLinearBrightnessFn = @convention(c) (
+        CGDirectDisplayID
+    ) -> Double
+
     private let displayServicesHandle: UnsafeMutableRawPointer?
     private let getBrightnessFn: DisplayServicesGetBrightnessFn?
     private let setBrightnessFn: DisplayServicesSetBrightnessFn?
     private let canChangeBrightnessFn: DisplayServicesCanChangeBrightnessFn?
+
+    private let coreDisplayHandle: UnsafeMutableRawPointer?
+    private let getLinearBrightnessFn: CoreDisplayGetLinearBrightnessFn?
 
     private let ioKitHandle: UnsafeMutableRawPointer?
     private let avServiceCreateFn: IOAVServiceCreateWithServiceFn?
@@ -98,6 +105,15 @@ final class HardwareBrightnessController: @unchecked Sendable {
             getBrightnessFn = nil
             setBrightnessFn = nil
             canChangeBrightnessFn = nil
+        }
+
+        let cdPath = "/System/Library/Frameworks/CoreDisplay.framework/CoreDisplay"
+        let cdHandle = dlopen(cdPath, RTLD_LAZY)
+        coreDisplayHandle = cdHandle
+        if let cdHandle {
+            getLinearBrightnessFn = Self.loadSymbol(cdHandle, name: "CoreDisplay_Display_GetLinearBrightness")
+        } else {
+            getLinearBrightnessFn = nil
         }
 
         let ioPath = "/System/Library/Frameworks/IOKit.framework/IOKit"
@@ -132,6 +148,30 @@ final class HardwareBrightnessController: @unchecked Sendable {
         #endif
         return false
     }()
+
+    /// Returns the display's physical linear luminance fraction (0...1) from CoreDisplay
+    /// when available, falling back to DisplayServices brightness squared (gamma ~2.2).
+    func readLinearBrightness(for displayID: CGDirectDisplayID) -> Double {
+        guard !Self.isRunningTests else { return 0.5 }
+        if let getLinearBrightnessFn {
+            let linear = getLinearBrightnessFn(displayID)
+            if linear.isFinite, linear >= 0 {
+                return min(1.0, max(0.0, linear))
+            }
+        }
+        if let perceptual = readBrightness(for: displayID) {
+            return pow(min(1.0, max(0.0, perceptual)), 2.2)
+        }
+        return 0.5
+    }
+
+    /// Estimates current physical peak white luminance (nits / cd/m²) for `displayID`.
+    /// Liquid Retina XDR / Retina panels peak ~500–600 nits in SDR; external monitors ~350 nits.
+    func estimatedCurrentNits(for displayID: CGDirectDisplayID) -> Double {
+        let peakSDRNits: Double = CGDisplayIsBuiltin(displayID) != 0 ? 500.0 : 350.0
+        let linear = readLinearBrightness(for: displayID)
+        return max(12.0, peakSDRNits * linear)
+    }
 
     func supportsHardwareControl(for displayID: CGDirectDisplayID) -> Bool {
         guard !Self.isRunningTests else { return false }
@@ -248,12 +288,15 @@ final class HardwareBrightnessController: @unchecked Sendable {
 
     private func supportsDDC(for displayID: CGDirectDisplayID) -> Bool {
         guard CGDisplayIsBuiltin(displayID) == 0, avServiceCreateFn != nil, avServiceWriteI2CFn != nil else { return false }
-        return findExternalAVService() != nil
+        return findExternalAVService(for: displayID) != nil
     }
 
     /// Writes VCP 0x10 (Luminance, 0...100) to an external display via Apple Silicon DCPAVServiceProxy.
     private func writeDDCBrightness(_ normalized: Double, for displayID: CGDirectDisplayID) -> Bool {
-        guard CGDisplayIsBuiltin(displayID) == 0, let writeI2C = avServiceWriteI2CFn, let avService = findExternalAVService() else {
+        guard CGDisplayIsBuiltin(displayID) == 0,
+              let writeI2C = avServiceWriteI2CFn,
+              let avService = findExternalAVService(for: displayID)
+        else {
             return false
         }
 
@@ -278,7 +321,10 @@ final class HardwareBrightnessController: @unchecked Sendable {
         return result == kIOReturnSuccess
     }
 
-    private func findExternalAVService() -> CFTypeRef? {
+    /// Matches an external `CGDirectDisplayID` to its specific Apple Silicon `DCPAVServiceProxy`
+    /// using EDID ProductAttributes (VendorID / ProductID / SerialNumber), falling back to
+    /// external display index order when multi-monitor attributes are unavailable.
+    private func findExternalAVService(for displayID: CGDirectDisplayID) -> CFTypeRef? {
         guard let createService = avServiceCreateFn, let matching = IOServiceMatching("DCPAVServiceProxy") else { return nil }
 
         var iterator: io_iterator_t = 0
@@ -287,6 +333,12 @@ final class HardwareBrightnessController: @unchecked Sendable {
         }
         defer { IOObjectRelease(iterator) }
 
+        let targetVendor = CGDisplayVendorNumber(displayID)
+        let targetModel = CGDisplayModelNumber(displayID)
+        let targetSerial = CGDisplaySerialNumber(displayID)
+
+        var externalServices: [CFTypeRef] = []
+
         while true {
             let service = IOIteratorNext(iterator)
             if service == 0 {
@@ -294,15 +346,71 @@ final class HardwareBrightnessController: @unchecked Sendable {
             }
             defer { IOObjectRelease(service) }
 
-            if let locationProp = IORegistryEntryCreateCFProperty(
+            guard let locationProp = IORegistryEntryCreateCFProperty(
                 service,
                 "Location" as CFString,
                 kCFAllocatorDefault,
                 0
-            )?.takeRetainedValue() as? String, locationProp == "External", let avService = createService(kCFAllocatorDefault, service)?.takeRetainedValue() {
+            )?.takeRetainedValue() as? String, locationProp == "External" else {
+                continue
+            }
+
+            guard let avService = createService(kCFAllocatorDefault, service)?.takeRetainedValue() else {
+                continue
+            }
+
+            if Self.serviceMatchesDisplay(
+                service: service,
+                vendor: targetVendor,
+                model: targetModel,
+                serial: targetSerial
+            ) {
                 return avService
             }
+            externalServices.append(avService)
         }
-        return nil
+
+        // Deterministic fallback for multi-monitor setups without ProductAttributes:
+        // map by position among active external displays.
+        guard !externalServices.isEmpty else { return nil }
+        var count: UInt32 = 0
+        if CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 {
+            var active = [CGDirectDisplayID](repeating: 0, count: Int(count))
+            if CGGetActiveDisplayList(count, &active, &count) == .success {
+                let externals = active.prefix(Int(count)).filter { CGDisplayIsBuiltin($0) == 0 }
+                if let idx = externals.firstIndex(of: displayID), idx < externalServices.count {
+                    return externalServices[idx]
+                }
+            }
+        }
+        return externalServices.first
+    }
+
+    private static func serviceMatchesDisplay(
+        service: io_service_t,
+        vendor: UInt32,
+        model: UInt32,
+        serial: UInt32
+    ) -> Bool {
+        guard let attrs = IORegistryEntrySearchCFProperty(
+            service,
+            kIOServicePlane,
+            "DisplayAttributes" as CFString,
+            kCFAllocatorDefault,
+            IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)
+        ) as? [String: Any],
+            let productAttrs = attrs["ProductAttributes"] as? [String: Any]
+        else {
+            return false
+        }
+        let propProduct = (productAttrs["ProductID"] as? NSNumber)?.uint32Value
+        let propSerial = (productAttrs["SerialNumber"] as? NSNumber)?.uint32Value
+        if let propProduct, propProduct == model {
+            if serial == 0 || propSerial == nil || propSerial == serial {
+                return true
+            }
+        }
+        _ = vendor
+        return false
     }
 }

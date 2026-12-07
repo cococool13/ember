@@ -151,13 +151,33 @@ final class ContextMonitor: ObservableObject {
         let wantsDark = phase == .evening || phase == .night
         guard lastSyncedDarkMode != wantsDark else { return }
         lastSyncedDarkMode = wantsDark
-        let flag = wantsDark ? "true" : "false"
-        let source = "tell application \"System Events\" to tell appearance preferences to set dark mode to \(flag)"
         Self.appearanceQueue.async {
+            if Self.setNativeAppearanceDarkMode(wantsDark) {
+                return
+            }
+            let flag = wantsDark ? "true" : "false"
+            let source = "tell application \"System Events\" to tell appearance preferences to set dark mode to \(flag)"
             guard let script = NSAppleScript(source: source) else { return }
             var error: NSDictionary?
             script.executeAndReturnError(&error)
         }
+    }
+
+    private typealias SLSSetAppearanceThemeLegacyFn = @convention(c) (Bool) -> Void
+    private nonisolated static let setAppearanceThemeLegacyFn: SLSSetAppearanceThemeLegacyFn? = {
+        guard let handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY),
+              let sym = dlsym(handle, "SLSSetAppearanceThemeLegacy")
+        else {
+            return nil
+        }
+        return unsafeBitCast(sym, to: SLSSetAppearanceThemeLegacyFn.self)
+    }()
+
+    /// Native <1 ms macOS Dark Mode toggle via SkyLight, avoiding AppleScript & Automation prompts.
+    private nonisolated static func setNativeAppearanceDarkMode(_ dark: Bool) -> Bool {
+        guard let fn = setAppearanceThemeLegacyFn else { return false }
+        fn(dark)
+        return true
     }
 
     nonisolated static func resolveOverride(
