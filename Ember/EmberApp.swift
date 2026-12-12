@@ -25,7 +25,7 @@ struct EmberApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var model: AppModel?
+    var model: AppModel?
     @MainActor private var windows: EmberWindows?
     @MainActor private var status: StatusItem?
     @MainActor private var setup: SetupController?
@@ -165,8 +165,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_: Notification) {
         // A copy rejected before model startup never owned the display tint.
-        guard model != nil, !AppModel.isRunningTests else { return }
-        DisplayEngine.restore()
-        DisplayEngine.flush()
+        guard let model else { return }
+        if !AppModel.isRunningTests {
+            DisplayEngine.restore()
+            DisplayEngine.flush()
+        }
+        model.closeLedger()
     }
 }

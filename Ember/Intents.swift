@@ -140,11 +140,9 @@ struct BedtimeBreathIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         let model = try AppModel.running()
-        guard model.isActive, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+        guard model.previewCandleBreath() else {
             throw EmberIntentError.breathUnavailable
         }
-        // Cycle 3 wires AppModel.breathe() into this command.
-        model.handleCommand(.breath)
         return .result()
     }
 }

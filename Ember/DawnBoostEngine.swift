@@ -1,6 +1,37 @@
 import AppKit
 import Metal
 import QuartzCore
+import simd
+
+/// Display notch metrics in top-left local screen points for sculpting the EDR perimeter halo.
+struct DawnBoostNotchMetrics: Equatable, Sendable {
+    var inset: CGFloat
+    var width: CGFloat
+    var centerX: CGFloat
+
+    static let none = DawnBoostNotchMetrics(inset: 0, width: 0, centerX: 0)
+}
+
+/// 16-byte aligned Metal uniform block matching `DawnBoostHaloUniforms` in `DawnBoostHalo.metal` (48 bytes).
+/// Static geometry only — no breathing clock field.
+struct DawnBoostHaloUniforms: Equatable, Sendable {
+    /// `(emissionR, emissionG, emissionB, opacity)` in extended linear Display P3 (>1.0 for EDR)
+    var emissionAndOpacity: SIMD4<Float>
+    /// `(viewportWidthPts, viewportHeightPts, haloThicknessPts, cornerRadiusPts)`
+    var geometry: SIMD4<Float>
+    /// `(notchInsetPts, notchWidthPts, notchCenterXPts, skyBias)`
+    var notchAndSky: SIMD4<Float>
+
+    init(
+        emissionAndOpacity: SIMD4<Float> = .zero,
+        geometry: SIMD4<Float> = SIMD4<Float>(1, 1, 16, 16),
+        notchAndSky: SIMD4<Float> = SIMD4<Float>(0, 0, 0, 1)
+    ) {
+        self.emissionAndOpacity = emissionAndOpacity
+        self.geometry = geometry
+        self.notchAndSky = notchAndSky
+    }
+}
 
 /// Pure EDR phototherapy math for Morning Dawn Boost on Apple Silicon XDR displays.
 enum DawnBoostMath {
@@ -28,181 +59,570 @@ enum DawnBoostMath {
     static func haloThickness(for screenSize: CGSize) -> CGFloat {
         min(28.0, max(12.0, min(screenSize.width, screenSize.height) * 0.014))
     }
+
+    /// Thermal and Low Power throttle multiplier for EDR halo emission.
+    /// Returns `0.0` at `.critical` or Low Power Mode, `0.5` at `.serious`, `1.0` at `.nominal`/`.fair`.
+    static func thermalScale(thermalState: ProcessInfo.ThermalState, lowPowerMode: Bool) -> Double {
+        guard !lowPowerMode else { return 0.0 }
+        switch thermalState {
+        case .nominal, .fair:
+            return 1.0
+        case .serious:
+            return 0.5
+        case .critical:
+            return 0.0
+        @unknown default:
+            return 0.5
+        }
+    }
+
+    /// Resolves effective usable EDR headroom without conflating an explicit SDR / zero-headroom
+    /// reading (`<= 1.01`) with an unknown (`nil` or non-finite) reading.
+    static func effectiveLiveHeadroom(live: Double?, potential: Double) -> Double {
+        let safePotential = potential.isFinite ? max(1.0, potential) : 1.0
+        guard safePotential > 1.01 else {
+            return 1.0
+        }
+        guard let live, live.isFinite else {
+            return safePotential
+        }
+        if live <= 1.01 {
+            return 1.0
+        }
+        return min(safePotential, live)
+    }
+
+    static func discoverableHeadroom(live: Double, potential: Double, edrActive: Bool) -> Double {
+        let safePotential = potential.isFinite ? max(1.0, potential) : 1.0
+        guard safePotential > 1.01 else {
+            return 1.0
+        }
+        if live.isFinite, live > 1.01 {
+            return min(safePotential, live)
+        }
+        return edrActive ? 1.0 : safePotential
+    }
+
+    /// Pure notch geometry computation from screen frame, top safe area inset, and auxiliary menu-bar rects.
+    static func notchMetrics(
+        screenFrame: CGRect,
+        safeAreaTop: CGFloat,
+        auxiliaryTopLeft: CGRect?,
+        auxiliaryTopRight: CGRect?
+    ) -> DawnBoostNotchMetrics {
+        guard screenFrame.width > 0, safeAreaTop.isFinite, safeAreaTop > 0.5 else {
+            return DawnBoostNotchMetrics(inset: 0, width: 0, centerX: max(0, screenFrame.width * 0.5))
+        }
+        if let left = auxiliaryTopLeft,
+           let right = auxiliaryTopRight,
+           right.minX > left.maxX
+        {
+            let gapWidth = min(screenFrame.width * 0.5, right.minX - left.maxX)
+            let centerX = ((left.maxX + right.minX) * 0.5) - screenFrame.minX
+            return DawnBoostNotchMetrics(
+                inset: safeAreaTop,
+                width: max(0, gapWidth),
+                centerX: min(screenFrame.width, max(0, centerX))
+            )
+        }
+        return DawnBoostNotchMetrics(
+            inset: safeAreaTop,
+            width: min(220.0, screenFrame.width * 0.14),
+            centerX: screenFrame.width * 0.5
+        )
+    }
+
+    /// Reads notch geometry from an AppKit `NSScreen`.
+    @MainActor
+    static func notchMetrics(for screen: NSScreen) -> DawnBoostNotchMetrics {
+        notchMetrics(
+            screenFrame: screen.frame,
+            safeAreaTop: screen.safeAreaInsets.top,
+            auxiliaryTopLeft: screen.auxiliaryTopLeftArea,
+            auxiliaryTopRight: screen.auxiliaryTopRightArea
+        )
+    }
+
+    /// Builds a 16-byte aligned static `DawnBoostHaloUniforms` snapshot for GPU rendering.
+    static func makeUniforms(
+        viewportSize: CGSize,
+        intensity: Double,
+        maxHeadroom: Double,
+        opacity: Double,
+        notch: DawnBoostNotchMetrics = .none,
+        skyBias: Double = 1.0,
+        thicknessOverride: CGFloat? = nil
+    ) -> DawnBoostHaloUniforms {
+        let rgb = edrEmissionRGB(intensity: intensity, maxHeadroom: maxHeadroom)
+        let width = max(1.0, viewportSize.width)
+        let height = max(1.0, viewportSize.height)
+        let thickness = thicknessOverride ?? haloThickness(for: CGSize(width: width, height: height))
+        let clampedOpacity = Float(min(1.0, max(0.0, opacity)))
+        let clampedSkyBias = Float(min(1.0, max(0.0, skyBias)))
+
+        return DawnBoostHaloUniforms(
+            emissionAndOpacity: SIMD4<Float>(rgb.r, rgb.g, rgb.b, clampedOpacity),
+            geometry: SIMD4<Float>(Float(width), Float(height), Float(max(4.0, thickness)), 16.0),
+            notchAndSky: SIMD4<Float>(
+                Float(max(0.0, notch.inset)),
+                Float(max(0.0, notch.width)),
+                Float(notch.centerX),
+                clampedSkyBias
+            )
+        )
+    }
+}
+
+/// Pure Metal renderer for `DawnBoostHalo.metal` (`rgba16Float`, extended linear Display P3).
+final class DawnBoostHaloRenderer {
+    let device: MTLDevice
+    let commandQueue: MTLCommandQueue
+    let pipelineState: MTLRenderPipelineState
+    let pixelFormat: MTLPixelFormat
+
+    init?(
+        device: MTLDevice? = MTLCreateSystemDefaultDevice(),
+        pixelFormat: MTLPixelFormat = .rgba16Float
+    ) {
+        guard let device,
+              let commandQueue = device.makeCommandQueue()
+        else {
+            return nil
+        }
+        let bundle = Bundle(for: DawnBoostHaloRenderer.self)
+        let library = (try? device.makeDefaultLibrary(bundle: bundle)) ?? device.makeDefaultLibrary()
+        guard let library,
+              let vertexFunction = library.makeFunction(name: "dawnBoostHaloVertex"),
+              let fragmentFunction = library.makeFunction(name: "dawnBoostHaloFragment")
+        else {
+            return nil
+        }
+
+        let descriptor = MTLRenderPipelineDescriptor()
+        descriptor.label = "Ember.DawnBoostHaloPipeline"
+        descriptor.vertexFunction = vertexFunction
+        descriptor.fragmentFunction = fragmentFunction
+        descriptor.colorAttachments[0].pixelFormat = pixelFormat
+        descriptor.colorAttachments[0].isBlendingEnabled = false
+
+        guard let pipelineState = try? device.makeRenderPipelineState(descriptor: descriptor) else {
+            return nil
+        }
+
+        self.device = device
+        self.commandQueue = commandQueue
+        self.pipelineState = pipelineState
+        self.pixelFormat = pixelFormat
+    }
+
+    @discardableResult
+    func render(uniforms: DawnBoostHaloUniforms, to drawable: CAMetalDrawable) -> Bool {
+        autoreleasepool {
+            guard let commandBuffer = commandQueue.makeCommandBuffer() else { return false }
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = drawable.texture
+            pass.colorAttachments[0].loadAction = .dontCare
+            pass.colorAttachments[0].storeAction = .store
+
+            guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
+                return false
+            }
+            var uniformCopy = uniforms
+            encoder.setRenderPipelineState(pipelineState)
+            encoder.setFragmentBytes(&uniformCopy, length: MemoryLayout<DawnBoostHaloUniforms>.stride, index: 0)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            encoder.endEncoding()
+
+            commandBuffer.present(drawable)
+            commandBuffer.commit()
+            return true
+        }
+    }
+
+    func makeOffscreenTexture(width: Int, height: Int) -> MTLTexture? {
+        guard width > 0, height > 0 else { return nil }
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: pixelFormat,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        desc.usage = [.renderTarget, .shaderRead]
+        desc.storageMode = device.hasUnifiedMemory ? .shared : .managed
+        return device.makeTexture(descriptor: desc)
+    }
+
+    @discardableResult
+    func renderOffscreen(uniforms: DawnBoostHaloUniforms, into texture: MTLTexture) -> Bool {
+        autoreleasepool {
+            guard let commandBuffer = commandQueue.makeCommandBuffer() else { return false }
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = texture
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+            pass.colorAttachments[0].storeAction = .store
+
+            guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
+                return false
+            }
+            var uniformCopy = uniforms
+            encoder.setRenderPipelineState(pipelineState)
+            encoder.setFragmentBytes(&uniformCopy, length: MemoryLayout<DawnBoostHaloUniforms>.stride, index: 0)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            encoder.endEncoding()
+
+            if texture.storageMode == .managed, let blit = commandBuffer.makeBlitCommandEncoder() {
+                blit.synchronize(resource: texture)
+                blit.endEncoding()
+            }
+
+            commandBuffer.commit()
+            commandBuffer.waitUntilCompleted()
+            return commandBuffer.status == .completed
+        }
+    }
+
+    func renderOffscreen(uniforms: DawnBoostHaloUniforms, width: Int, height: Int) -> MTLTexture? {
+        guard let texture = makeOffscreenTexture(width: width, height: height) else { return nil }
+        guard renderOffscreen(uniforms: uniforms, into: texture) else { return nil }
+        return texture
+    }
 }
 
 /// Uses Apple Silicon Liquid Retina XDR's unused Extended Dynamic Range headroom (>1.0)
-/// via a click-through `CAMetalLayer` (`wantsExtendedDynamicRangeContent = true`) to render
-/// a calibrated, comfortable 480 nm melanopic-enriched morning phototherapy perimeter halo
-/// during the Circadian Twin's morning phase-advance window.
+/// via a click-through 1× point-resolution `CAMetalLayer` (`rgba16Float`, `extendedLinearDisplayP3`)
+/// to render a static, notch-aware, sky-biased 480 nm melanopic-enriched morning phototherapy
+/// perimeter halo with zero idle GPU/CPU usage once faded in.
 @MainActor
 final class DawnBoostEngine {
     static let shared = DawnBoostEngine()
+    static let fadeDuration: TimeInterval = 0.35
+
+    private static var isRunningTests: Bool {
+        AppModel.isRunningTests || NSClassFromString("XCTestCase") != nil
+    }
 
     private var window: NSWindow?
     private var metalLayer: CAMetalLayer?
-    private var device: MTLDevice?
-    private var commandQueue: MTLCommandQueue?
-    private var lastIntensity: Double = 0
+    private var renderer: DawnBoostHaloRenderer?
+    private var frameClock: FrameClock?
+    private var observers: [NSObjectProtocol] = []
+
+    private var requestedIntensity: Double = 0
+    private var activeIntensity: Double = 0
+    private var activeHeadroom: Double = 1.0
+    private var activeScreenID: CGDirectDisplayID?
+    private var activeFrame: CGRect = .zero
+    private var activeNotch: DawnBoostNotchMetrics = .none
+    private var lastRenderedUniforms: DawnBoostHaloUniforms?
+
+    private var currentOpacity: Double = 0
+    private var targetOpacity: Double = 0
+    private var fadeStartOpacity: Double = 0
+    private var fadeStartTime: CFTimeInterval = 0
+    private var tearDownOnSettle = false
 
     private init() {}
 
-    /// Queries the maximum potential EDR headroom across connected displays (>1.0 on XDR).
+    /// Queries the best usable live EDR headroom across connected displays (>1.0 on XDR, 1.0 on SDR).
     static func currentEDRHeadroom() -> Double {
-        guard !AppModel.isRunningTests else { return 1.0 }
+        guard !Self.isRunningTests else { return 1.0 }
         return NSScreen.screens
-            .map { Double($0.maximumPotentialExtendedDynamicRangeColorComponentValue) }
+            .map { screen in
+                DawnBoostMath.discoverableHeadroom(
+                    live: Double(screen.maximumExtendedDynamicRangeColorComponentValue),
+                    potential: Double(screen.maximumPotentialExtendedDynamicRangeColorComponentValue),
+                    edrActive: false
+                )
+            }
             .max() ?? 1.0
     }
 
     func update(intensity: Double) {
-        guard !AppModel.isRunningTests else { return }
-        if ProcessInfo.processInfo.isLowPowerModeEnabled || intensity <= 0.02 {
-            stop()
-            return
-        }
-        guard let screen = NSScreen.screens.max(by: {
-            $0.maximumPotentialExtendedDynamicRangeColorComponentValue < $1.maximumPotentialExtendedDynamicRangeColorComponentValue
-        }) else {
-            stop()
+        requestedIntensity = intensity
+        guard !Self.isRunningTests else { return }
+
+        let thermal = DawnBoostMath.thermalScale(
+            thermalState: ProcessInfo.processInfo.thermalState,
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
+        )
+        let effectiveIntensity = min(1.0, max(0.0, intensity)) * thermal
+        guard effectiveIntensity > 0.02 else {
+            stop(animated: true)
             return
         }
 
-        let headroom = Double(screen.maximumPotentialExtendedDynamicRangeColorComponentValue)
-        guard headroom > 1.05 else {
-            stop()
+        let bestScreen: (screen: NSScreen, headroom: Double)? = NSScreen.screens
+            .map { screen in
+                (
+                    screen: screen,
+                    headroom: DawnBoostMath.discoverableHeadroom(
+                        live: Double(screen.maximumExtendedDynamicRangeColorComponentValue),
+                        potential: Double(screen.maximumPotentialExtendedDynamicRangeColorComponentValue),
+                        edrActive: false
+                    )
+                )
+            }
+            .max(by: { $0.headroom < $1.headroom })
+
+        guard let bestScreen, bestScreen.headroom > 1.05 else {
+            stop(animated: true)
             return
         }
 
-        if abs(intensity - lastIntensity) < 0.02, window?.isVisible == true {
+        let screen = bestScreen.screen
+        let headroom = bestScreen.headroom
+        let screenNumberKey = NSDeviceDescriptionKey("NSScreenNumber")
+        let screenID = screen.deviceDescription[screenNumberKey] as? CGDirectDisplayID
+        let notch = DawnBoostMath.notchMetrics(for: screen)
+        let frame = screen.frame
+
+        let changed = window == nil
+            || tearDownOnSettle
+            || abs(effectiveIntensity - activeIntensity) >= 0.015
+            || abs(headroom - activeHeadroom) >= 0.05
+            || screenID != activeScreenID
+            || frame != activeFrame
+            || notch != activeNotch
+            || targetOpacity < 0.99
+
+        guard changed else { return }
+
+        activeIntensity = effectiveIntensity
+        activeHeadroom = headroom
+        activeScreenID = screenID
+        activeFrame = frame
+        activeNotch = notch
+        tearDownOnSettle = false
+
+        guard ensureOverlay(for: frame) else {
+            tearDownImmediately()
             return
         }
-        lastIntensity = intensity
-        renderHalo(on: screen, intensity: intensity, headroom: headroom)
+        installObserversIfNeeded()
+
+        if let win = window, !win.isVisible {
+            win.alphaValue = 1.0
+            win.orderFrontRegardless()
+        }
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if reduceMotion {
+            stopClock()
+            currentOpacity = 1.0
+            targetOpacity = 1.0
+            renderStaticFrame(opacity: 1.0, force: true)
+        } else if currentOpacity < 0.999 {
+            beginFade(to: 1.0, tearDownWhenDone: false)
+        } else {
+            stopClock()
+            currentOpacity = 1.0
+            targetOpacity = 1.0
+            renderStaticFrame(opacity: 1.0, force: false)
+        }
     }
 
     func stop(animated: Bool = true) {
-        lastIntensity = 0
-        guard let win = window else { return }
-        if !animated {
-            win.orderOut(nil)
-            window = nil
-            metalLayer = nil
+        requestedIntensity = 0
+        guard window != nil else {
+            tearDownImmediately()
             return
         }
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.35
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            win.animator().alphaValue = 0.0
-        }, completionHandler: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.lastIntensity <= 0.01 else { return }
-                self.window?.orderOut(nil)
-                self.window = nil
-                self.metalLayer = nil
-            }
-        })
-    }
 
-    private func renderHalo(on screen: NSScreen, intensity: Double, headroom: Double) {
-        let mtlDevice = device ?? MTLCreateSystemDefaultDevice()
-        guard let mtlDevice else { return }
-        device = mtlDevice
-        let queue = commandQueue ?? mtlDevice.makeCommandQueue()
-        guard let queue else { return }
-        commandQueue = queue
-
-        let frame = screen.frame
-        let win: NSWindow
-        let layer: CAMetalLayer
-        if let existing = window, let existingLayer = metalLayer {
-            win = existing
-            layer = existingLayer
-            if win.frame != frame {
-                win.setFrame(frame, display: false)
-            }
-        } else {
-            win = NSWindow(
-                contentRect: frame,
-                styleMask: [.borderless],
-                backing: .buffered,
-                defer: false
-            )
-            win.isOpaque = false
-            win.backgroundColor = .clear
-            win.hasShadow = false
-            win.ignoresMouseEvents = true
-            win.level = .statusBar
-            win.sharingType = .none
-            win.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
-
-            layer = CAMetalLayer()
-            layer.device = mtlDevice
-            layer.pixelFormat = .rgba16Float
-            layer.colorspace = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)
-            layer.wantsExtendedDynamicRangeContent = true
-            layer.isOpaque = false
-            layer.frame = CGRect(origin: .zero, size: frame.size)
-            layer.drawableSize = CGSize(
-                width: frame.width * screen.backingScaleFactor,
-                height: frame.height * screen.backingScaleFactor
-            )
-
-            // Mask to a soft perimeter border halo so the center of the screen stays 100% clear.
-            let thickness = DawnBoostMath.haloThickness(for: frame.size)
-            let mask = CAShapeLayer()
-            mask.frame = CGRect(origin: .zero, size: frame.size)
-            mask.fillRule = .evenOdd
-            let path = CGMutablePath()
-            let outer = CGRect(origin: .zero, size: frame.size)
-            let inner = outer.insetBy(dx: thickness, dy: thickness)
-            path.addRect(outer)
-            path.addRoundedRect(in: inner, cornerWidth: 16, cornerHeight: 16)
-            mask.path = path
-            layer.mask = mask
-
-            let view = NSView(frame: outer)
-            view.wantsLayer = true
-            view.layer = layer
-            win.contentView = view
-            window = win
-            metalLayer = layer
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !animated || reduceMotion || currentOpacity <= 0.001 {
+            tearDownImmediately()
+            return
+        }
+        if tearDownOnSettle, targetOpacity <= 0.001, frameClock != nil {
+            return
         }
 
-        let rgb = DawnBoostMath.edrEmissionRGB(intensity: intensity, maxHeadroom: headroom)
-        guard let drawable = layer.nextDrawable(),
-              let cmdBuffer = queue.makeCommandBuffer()
+        beginFade(to: 0.0, tearDownWhenDone: true)
+    }
+
+    // MARK: - Private Overlay & Static Fade Lifecycle
+
+    private func ensureOverlay(for frame: CGRect) -> Bool {
+        if renderer == nil {
+            renderer = DawnBoostHaloRenderer()
+        }
+        guard let activeRenderer = renderer else { return false }
+
+        let localBounds = CGRect(origin: .zero, size: frame.size)
+        // Soft peripheral glow: 1× point resolution saves 4× VRAM and GPU bandwidth.
+        let pointDrawableSize = CGSize(
+            width: max(1, ceil(frame.width)),
+            height: max(1, ceil(frame.height))
+        )
+
+        if let existingWin = window, let existingLayer = metalLayer {
+            if existingWin.frame != frame {
+                existingWin.setFrame(frame, display: false)
+            }
+            if existingLayer.frame != localBounds || existingLayer.drawableSize != pointDrawableSize {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                existingWin.contentView?.frame = localBounds
+                existingLayer.frame = localBounds
+                existingLayer.contentsScale = 1.0
+                existingLayer.drawableSize = pointDrawableSize
+                CATransaction.commit()
+                lastRenderedUniforms = nil
+            }
+            return true
+        }
+
+        let win = NSWindow(
+            contentRect: frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.isOpaque = false
+        win.backgroundColor = .clear
+        win.hasShadow = false
+        win.ignoresMouseEvents = true
+        win.level = .statusBar
+        win.sharingType = .none
+        win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
+
+        let layer = CAMetalLayer()
+        layer.device = activeRenderer.device
+        layer.pixelFormat = .rgba16Float
+        layer.colorspace = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)
+        layer.wantsExtendedDynamicRangeContent = true
+        layer.isOpaque = false
+        layer.framebufferOnly = false
+        layer.maximumDrawableCount = 2
+        layer.allowsNextDrawableTimeout = false
+        layer.presentsWithTransaction = false
+        layer.contentsScale = 1.0
+        layer.frame = localBounds
+        layer.drawableSize = pointDrawableSize
+
+        let view = NSView(frame: localBounds)
+        view.wantsLayer = true
+        view.layer = layer
+        win.contentView = view
+
+        window = win
+        metalLayer = layer
+        lastRenderedUniforms = nil
+        return true
+    }
+
+    private func beginFade(to target: Double, tearDownWhenDone: Bool) {
+        stopClock()
+        fadeStartOpacity = currentOpacity
+        targetOpacity = min(1.0, max(0.0, target))
+        tearDownOnSettle = tearDownWhenDone
+        fadeStartTime = CACurrentMediaTime()
+
+        // Render initial frame immediately so there is zero 1-frame delay.
+        renderStaticFrame(opacity: currentOpacity, force: true)
+
+        frameClock = FrameClock { [weak self] in
+            guard let self else { return false }
+            return self.stepFadeFrame()
+        }
+    }
+
+    private func stepFadeFrame() -> Bool {
+        let elapsed = CACurrentMediaTime() - fadeStartTime
+        let rawT = min(1.0, max(0.0, elapsed / Self.fadeDuration))
+        let eased = DisplayFader.smootherstep(rawT)
+        currentOpacity = fadeStartOpacity + (targetOpacity - fadeStartOpacity) * eased
+
+        if rawT >= 1.0 {
+            currentOpacity = targetOpacity
+            if tearDownOnSettle || currentOpacity <= 0.001 {
+                tearDownImmediately()
+            } else {
+                // Draw one final clean static frame at settled opacity and stop CADisplayLink immediately.
+                renderStaticFrame(opacity: currentOpacity, force: true)
+                frameClock = nil
+            }
+            return false
+        }
+
+        renderStaticFrame(opacity: currentOpacity, force: false)
+        return true
+    }
+
+    private func renderStaticFrame(opacity: Double, force: Bool) {
+        guard let layer = metalLayer,
+              let activeRenderer = renderer
         else {
             return
         }
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = drawable.texture
-        pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].storeAction = .store
-        pass.colorAttachments[0].clearColor = MTLClearColor(
-            red: Double(rgb.r),
-            green: Double(rgb.g),
-            blue: Double(rgb.b),
-            alpha: 0.42 * min(1.0, max(0.15, intensity))
+
+        let uniforms = DawnBoostMath.makeUniforms(
+            viewportSize: activeFrame.size,
+            intensity: activeIntensity,
+            maxHeadroom: activeHeadroom,
+            opacity: opacity,
+            notch: activeNotch
         )
-        if let encoder = cmdBuffer.makeRenderCommandEncoder(descriptor: pass) {
-            encoder.endEncoding()
+
+        if !force, lastRenderedUniforms == uniforms {
+            return
         }
-        cmdBuffer.present(drawable)
-        cmdBuffer.commit()
-        if !win.isVisible {
-            win.alphaValue = 0.0
-            win.orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.45
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                win.animator().alphaValue = 1.0
-            }
-        } else if win.alphaValue < 0.99 {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.35
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                win.animator().alphaValue = 1.0
+
+        guard let drawable = layer.nextDrawable() else { return }
+        if activeRenderer.render(uniforms: uniforms, to: drawable) {
+            lastRenderedUniforms = uniforms
+        }
+    }
+
+    private func stopClock() {
+        frameClock?.stop()
+        frameClock = nil
+    }
+
+    private func tearDownImmediately() {
+        stopClock()
+        removeObservers()
+        metalLayer?.removeFromSuperlayer()
+        window?.contentView = nil
+        window?.orderOut(nil)
+        window = nil
+        metalLayer = nil
+        renderer = nil
+        lastRenderedUniforms = nil
+        activeIntensity = 0
+        activeHeadroom = 1.0
+        activeScreenID = nil
+        activeFrame = .zero
+        activeNotch = .none
+        currentOpacity = 0
+        targetOpacity = 0
+        tearDownOnSettle = false
+    }
+
+    private func installObserversIfNeeded() {
+        guard observers.isEmpty, !Self.isRunningTests else { return }
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [
+            ProcessInfo.thermalStateDidChangeNotification,
+            Notification.Name.NSProcessInfoPowerStateDidChange,
+            NSApplication.didChangeScreenParametersNotification
+        ]
+        observers = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.requestedIntensity > 0.02 else { return }
+                    self.update(intensity: self.requestedIntensity)
+                }
             }
         }
+    }
+
+    private func removeObservers() {
+        let center = NotificationCenter.default
+        for token in observers {
+            center.removeObserver(token)
+        }
+        observers.removeAll()
     }
 }

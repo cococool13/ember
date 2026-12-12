@@ -178,12 +178,26 @@ final class DisplayManager: ObservableObject {
     ) -> Set<CGDirectDisplayID> {
         var matched: Set<CGDirectDisplayID> = []
         for rect in windowRects {
-            guard rect.width > 0, rect.height > 0 else { continue }
+            let windowArea = rect.width * rect.height
+            guard windowArea > 0 else { continue }
+            var addedForWindow = false
+            var bestDisplayID: CGDirectDisplayID?
+            var bestArea: CGFloat = 0
             for display in displayBounds {
                 let overlap = rect.intersection(display.bounds)
-                if !overlap.isNull, overlap.width > 0, overlap.height > 0 {
-                    matched.insert(display.id)
+                guard !overlap.isNull, overlap.width > 0, overlap.height > 0 else { continue }
+                let area = overlap.width * overlap.height
+                if area > bestArea {
+                    bestArea = area
+                    bestDisplayID = display.id
                 }
+                if area >= windowArea * 0.25 {
+                    matched.insert(display.id)
+                    addedForWindow = true
+                }
+            }
+            if !addedForWindow, let bestDisplayID {
+                matched.insert(bestDisplayID)
             }
         }
         return matched
