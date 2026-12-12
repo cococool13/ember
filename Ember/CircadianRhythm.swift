@@ -173,7 +173,8 @@ final class CircadianRhythm: ObservableObject {
             detectedTimezoneJumpHours = nil
             return
         }
-        let deltaHours = Double(currentOffset - savedOffset) / 3600.0
+        let rawDelta = Double(currentOffset - savedOffset) / 3600.0
+        let deltaHours = rawDelta >= 12 ? rawDelta - 24 : (rawDelta < -12 ? rawDelta + 24 : rawDelta)
         if abs(deltaHours) >= 2.0 {
             detectedTimezoneJumpHours = deltaHours
         } else {

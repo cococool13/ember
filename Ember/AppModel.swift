@@ -495,6 +495,8 @@ final class AppModel: ObservableObject {
                 dawnBoostEnabled.toggle()
             }
             CoalHUD.shared.show(HUDMessage(title: dawnBoostEnabled ? "DAWN BOOST ON" : "DAWN BOOST OFF", subtitle: "Morning XDR EDR", lit: dawnBoostEnabled))
+        case .setLoupe, .breath:
+            break
         case let .setManual(kelvin, dim):
             if let kelvin {
                 manualKelvinOffset = min(1200, max(-1200, kelvin - state.kelvin))
