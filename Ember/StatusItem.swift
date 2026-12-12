@@ -246,6 +246,7 @@ final class StatusItem: NSObject {
     private func showPowerMenu() {
         guard let button = item.button else { return }
         let menu = NSMenu(title: "Ember")
+        @discardableResult
         func add(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
             let entry = NSMenuItem(title: title, action: action, keyEquivalent: key)
             entry.target = self
@@ -332,7 +333,7 @@ final class StatusItem: NSObject {
 
     private func listenForDismiss() {
         clearMonitors()
-        if let local = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+        if let local = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown], handler: { [weak self] event in
             guard let self else { return event }
             if event.type == .keyDown {
                 if event.keyCode == 53 {
@@ -350,17 +351,17 @@ final class StatusItem: NSObject {
             }
             self.close()
             return event
-        } {
+        }) {
             eventMonitors.append(local)
         }
-        if let global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] event in
             guard let self else { return }
             if self.clickHitsStatusItem(event) {
                 self.noteStatusItemClick()
                 return
             }
             self.close()
-        } {
+        }) {
             eventMonitors.append(global)
         }
     }

@@ -173,7 +173,35 @@ final class LocationService: NSObject, CLLocationManagerDelegate, ObservableObje
         }
     }
 
-    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+    // CLLocationManager calls its delegate on the thread that made it, which is
+    // the main thread. Stay synchronous there; hop only if that ever changes.
+    // The argument is always our own `manager`, so it never crosses actors.
+    nonisolated func locationManagerDidChangeAuthorization(_: CLLocationManager) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { authorizationChanged() }
+        } else {
+            Task { @MainActor [weak self] in self?.authorizationChanged() }
+        }
+    }
+
+    nonisolated func locationManager(_: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let loc = locations.last else { return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { apply(loc) }
+        } else {
+            Task { @MainActor [weak self] in self?.apply(loc) }
+        }
+    }
+
+    nonisolated func locationManager(_: CLLocationManager, didFailWithError error: Error) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { fail(with: error) }
+        } else {
+            Task { @MainActor [weak self] in self?.fail(with: error) }
+        }
+    }
+
+    private func authorizationChanged() {
         switch manager.authorizationStatus {
         case .notDetermined:
             if access != .asking {
@@ -195,12 +223,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate, ObservableObje
         }
     }
 
-    func locationManager(_: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let loc = locations.last else { return }
-        apply(loc)
-    }
-
-    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+    private func fail(with error: Error) {
         if (error as? CLError)?.code == .denied {
             applyDenied()
             return

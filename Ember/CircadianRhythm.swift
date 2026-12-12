@@ -111,6 +111,36 @@ enum WindDownCue {
     }
 }
 
+/// Three slow candle breaths at bedtime, each shallower than the last. Multiplies brightness only.
+struct CandleBreathWave: Equatable, Sendable {
+    static let bedtime = CandleBreathWave()
+
+    var cycleSeconds = 6.0
+    /// How far each breath dims, as a fraction of the light on screen.
+    var dips = [0.14, 0.11, 0.08]
+    /// Part of each cycle spent dimming. The return is slower than the dip.
+    var fallFraction = 0.42
+
+    var duration: TimeInterval {
+        cycleSeconds * Double(dips.count)
+    }
+
+    /// 1 outside the wave. Speed and acceleration are zero at the top and bottom of every breath.
+    func brightness(at time: TimeInterval) -> Double {
+        guard !dips.isEmpty, cycleSeconds > 0,
+              time.isFinite, time > 0, time < duration,
+              fallFraction > 0.01, fallFraction < 0.99
+        else { return 1 }
+        // `time` just under `duration` can divide to a whole `dips.count`.
+        let cycle = min(dips.count - 1, max(0, Int(time / cycleSeconds)))
+        let u = time / cycleSeconds - Double(cycle)
+        let depth = u < fallFraction
+            ? Schedule.ease(u / fallFraction)
+            : 1 - Schedule.ease((u - fallFraction) / (1 - fallFraction))
+        return 1 - dips[cycle] * depth
+    }
+}
+
 @MainActor
 final class CircadianRhythm: ObservableObject {
     @Published var weekend: WeekendSchedule {
