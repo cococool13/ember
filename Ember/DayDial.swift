@@ -12,6 +12,8 @@ struct DayDial: View {
     var minute: Double
     var phase: Phase
     var active: Bool
+    /// Why a drag would do nothing, such as a color app in front. The dial fades, stops taking input and says so.
+    var lockReason: String?
     var previewing: Bool
     var diameter: CGFloat
     var onScrub: (Double) -> Void
@@ -35,6 +37,7 @@ struct DayDial: View {
                     .position(x: radius + track * CGFloat(sin(angle)), y: radius - track * CGFloat(cos(angle)))
             }
         }
+        .opacity(active && lockReason != nil ? 0.4 : 1)
         .frame(width: diameter, height: diameter)
         .contentShape(Circle())
         .focusable()
@@ -54,7 +57,6 @@ struct DayDial: View {
                 }
                 .onEnded { _ in onEnd() }
         )
-        .help("Drag to preview the light at a different time")
         // A real slider for VoiceOver, so the dial is announced as adjustable.
         .accessibilityRepresentation {
             Slider(value: Binding(get: { DialGeometry.quarter(below: minute) }, set: { onScrub($0) }),
@@ -63,7 +65,7 @@ struct DayDial: View {
                 Text("24-hour dial")
             }
             .accessibilityValue(ClockTime.from(fractionalMinutes: minute).label)
-            .accessibilityHint("Adjust to preview the display color at another time. Use the Return to now action to go back.")
+            .accessibilityHint(lockReason ?? "Adjust to preview the display color at another time. Use the Return to now action to go back.")
             .accessibilityAction(named: "Return to now") { onEnd() }
             // Same quarter-hour steps as the arrow keys, from the time VoiceOver reads out.
             .accessibilityAdjustableAction { direction in
@@ -74,6 +76,8 @@ struct DayDial: View {
                 }
             }
         }
+        .disabled(lockReason != nil)
+        .help(lockReason ?? "Drag to preview the light at a different time")
     }
 
     /// Arrows move to the next quarter hour in that direction: 7:08 goes to 7:15 or 7:00.

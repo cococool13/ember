@@ -17,6 +17,7 @@ final class EmberWindows: NSObject, NSWindowDelegate {
             main = window(title: "Ember", size: NSSize(width: 660, height: 556),
                           toolbar: true, view: MainWindowView().environmentObject(model))
             main?.minSize = NSSize(width: 660, height: 556)
+            main?.backgroundColor = NSColor(Theme.coal)
         }
         show(main)
     }
@@ -69,222 +70,154 @@ final class EmberWindows: NSObject, NSWindowDelegate {
 
 struct MainWindowView: View {
     @EnvironmentObject private var model: AppModel
-    @State private var selection = "light"
+    @State private var selection: String
+    @FocusState private var isSidebarFocused: Bool
+
+    init(selection: String = "light") {
+        _selection = State(initialValue: selection)
+    }
 
     var body: some View {
         NavigationSplitView {
             List(selection: $selection) {
-                Label("Your light", systemImage: "sun.max").tag("light")
-                    .listItemTint(Theme.ember)
-                Label("Displays", systemImage: "display.2").tag("displays")
-                    .listItemTint(Theme.ember)
-                Label("Room & sensor", systemImage: "lightbulb.led").tag("room")
-                    .listItemTint(Theme.ember)
-                Label("Rhythm & travel", systemImage: "moon").tag("schedule")
-                    .listItemTint(Theme.ember)
-                Label("Intelligence", systemImage: "sparkles").tag("intelligence")
-                    .listItemTint(Theme.ember)
-                Label("About", systemImage: "info.circle").tag("about")
-                    .listItemTint(Theme.ember)
+                sidebarRow("Your light", symbol: "sun.max", tag: "light").tag("light")
+                sidebarRow("Displays", symbol: "display", tag: "displays").tag("displays")
+                sidebarRow("Room & sensor", symbol: "lightbulb.led", tag: "room").tag("room")
+                // `LaunchSmokeTests` looks for this name.
+                sidebarRow("Sleep schedule", symbol: "moon", tag: "schedule").tag("schedule")
+                sidebarRow("Intelligence", symbol: "sparkles", tag: "intelligence").tag("intelligence")
+                sidebarRow("About", symbol: "info.circle", tag: "about").tag("about")
             }
-            .foregroundStyle(Theme.white)
+            .focused($isSidebarFocused)
+            .scrollContentBackground(.hidden)
+            .background(Theme.coal)
             .navigationSplitViewColumnWidth(180)
         } detail: {
-            Group {
-                if selection == "about" {
-                    AboutPane()
-                } else if selection == "displays" {
-                    displaysPane
-                } else if selection == "room" {
-                    roomPane
-                } else if selection == "intelligence" {
-                    intelligencePane
-                } else if selection == "schedule" {
-                    rhythmPane
-                } else {
-                    ScrollView {
-                        MenuBarView(inMainWindow: true)
-                            .environment(\.panelClockRunning, true)
-                            .frame(maxWidth: .infinity)
+            detail
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .foregroundStyle(Theme.ashInk)
+                .background(Theme.coal)
+                .toolbarBackground(Theme.coal, for: .windowToolbar)
+                .toolbarBackground(.visible, for: .windowToolbar)
+                .toolbar {
+                    Button { model.showPreferences?() } label: {
+                        Label("Settings", systemImage: "gearshape")
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .help("Settings (⌘,)")
                 }
-            }
-            .foregroundStyle(Theme.white)
-            .background { PanelMaterial() }
-            .navigationTitle(navigationTitle)
-            .toolbar {
-                Button { model.showPreferences?() } label: {
-                    Label("Settings", systemImage: "gearshape")
-                }
-                .help("Settings (⌘,)")
-            }
         }
         .preferredColorScheme(.dark)
         .onDisappear { model.endScrub() }
     }
 
-    private var navigationTitle: String {
+    @ViewBuilder private var detail: some View {
         switch selection {
-        case "displays": return "Displays"
-        case "room": return "Room & sensor"
-        case "schedule": return "Rhythm & travel"
-        case "intelligence": return "Intelligence"
-        case "about": return "About"
-        default: return "Your light"
+        case "displays": DisplaysControlPane().navigationTitle("Displays")
+        case "room": RoomSyncControlPane().navigationTitle("Room & sensor")
+        case "schedule": RhythmControlPane().navigationTitle("Sleep schedule")
+        case "intelligence": IntelligenceControlPane().navigationTitle("Intelligence")
+        case "about": AboutPane().navigationTitle("About")
+        default: LightControlPane().navigationTitle("Your light")
         }
     }
 
-    private var displaysPane: some View {
-        DisplaysControlPane(
-            displays: model.displayManager.displays.map { display in
-                DisplayCardModel(
-                    id: display.uuid,
-                    name: display.name,
-                    subtitle: display.profileName,
-                    isBuiltIn: display.isBuiltIn,
-                    supportsHardwareBrightness: display.supportsHardwareBrightness,
-                    isColorAppBypassed: display.isColorAppBypassed,
-                    pinnedTrueColor: display.override.pinnedTrueColor,
-                    kelvinOffset: display.override.kelvinOffset,
-                    dimOffset: display.override.dimOffset
-                )
-            },
-            hardwareDimmingEnabled: $model.hardwareDimmingEnabled,
-            bradfordColorMathEnabled: $model.bradfordColorMathEnabled,
-            perDisplayBypassEnabled: $model.perDisplayBypassEnabled,
-            darkroomEnabled: $model.darkroomEnabled,
-            thermostatEnabled: $model.thermostatEnabled,
-            apertureModeEnabled: $model.apertureModeEnabled,
-            dawnBoostEnabled: $model.dawnBoostEnabled,
-            retinalMelanopicEDI: model.retinalMelanopicEDI,
-            roomCCT: model.ambientSensor.spectralSample?.cctKelvin,
-            estimatedDLMOHour: model.circadianTwin.estimatedDLMOHour(),
-            onTogglePin: { uuid, pinned in model.displayManager.setPinnedTrueColor(pinned, for: uuid) },
-            onKelvinOffset: { uuid, offset in model.displayManager.setKelvinOffset(offset, for: uuid) },
-            onDimOffset: { uuid, offset in model.displayManager.setDimOffset(offset, for: uuid) },
-            onResetDisplay: { uuid in model.displayManager.resetOverride(for: uuid) }
-        )
-    }
-
-    private var roomPane: some View {
-        RoomSyncControlPane(
-            roomLux: model.ambientSensor.lux,
-            roomConditionTitle: model.ambientSensor.condition?.title,
-            sensorAvailable: model.ambientSensor.isAvailable,
-            ambientFusionEnabled: $model.ambientFusionEnabled,
-            roomSyncEnabled: Binding(
-                get: { model.roomSync.enabled },
-                set: { model.roomSync.enabled = $0 }
-            ),
-            endpoints: model.roomSync.endpoints.map { endpoint in
-                RoomEndpointCardModel(
-                    id: endpoint.id,
-                    name: endpoint.name,
-                    kindTitle: endpoint.kind.title,
-                    host: endpoint.host,
-                    enabled: endpoint.enabled
-                )
-            },
-            discoveredHosts: model.roomSync.discoveredHosts,
-            isDiscovering: model.roomSync.isDiscovering,
-            statusMessage: model.roomSync.lastSyncStatus,
-            onScan: { model.roomSync.startDiscovery() },
-            onAddHue: { name, host in
-                Task { @MainActor in
-                    let token = try? await model.roomSync.pairHueBridge(host: host)
-                    let endpoint = RoomLightEndpoint(name: name.isEmpty ? "Hue Bridge" : name, kind: .hue, host: host)
-                    model.roomSync.addEndpoint(endpoint, token: token)
-                }
-            },
-            onAddWLED: { name, host in
-                let endpoint = RoomLightEndpoint(name: name.isEmpty ? "WLED" : name, kind: .wled, host: host)
-                model.roomSync.addEndpoint(endpoint)
-            },
-            onAddWebhook: { name, url, token in
-                let endpoint = RoomLightEndpoint(name: name.isEmpty ? "Webhook" : name, kind: .webhook, host: url)
-                model.roomSync.addEndpoint(endpoint, token: token.isEmpty ? nil : token)
-            },
-            onToggleEndpoint: { id in model.roomSync.toggleEndpoint(id: id) },
-            onRemoveEndpoint: { id in model.roomSync.removeEndpoint(id: id) },
-            onTestPulse: {
-                model.roomSync.sync(
-                    RoomLightCommand(
-                        kelvin: model.state.kelvin,
-                        dim: model.state.dim,
-                        phase: model.state.phase,
-                        darkroom: model.darkroomEnabled
-                    ),
-                    immediate: true
-                )
-            }
-        )
-    }
-
-    private var rhythmPane: some View {
-        let travelCard: TravelCardModel? = model.rhythm.travelPlan.map { plan in
-            let now = Date()
-            return TravelCardModel(
-                destination: plan.destinationName,
-                offsetHours: plan.offsetHours,
-                dayIndex: plan.dayIndex(on: now),
-                totalDays: plan.totalDays,
-                todayShiftMinutes: plan.shiftMinutes(on: now)
-            )
+    private func sidebarRow(_ title: String, symbol: String, tag: String) -> some View {
+        let isSelected = selection == tag
+        return Label {
+            Text(title)
+                .foregroundStyle(isSelected ? Theme.ashInk : Theme.ash2)
+        } icon: {
+            Image(systemName: symbol)
+                .foregroundStyle(isSelected ? Theme.ember : Theme.ash2)
         }
-        return RhythmControlPane(
-            weekdayContent: { SleepScheduleView() },
-            weekendEnabled: Binding(
-                get: { model.rhythm.weekend.enabled },
-                set: { model.rhythm.weekend.enabled = $0 }
-            ),
-            weekendWake: Binding(
-                get: { model.rhythm.weekend.wake },
-                set: { model.rhythm.weekend.wake = $0 }
-            ),
-            weekendBed: Binding(
-                get: { model.rhythm.weekend.bed },
-                set: { model.rhythm.weekend.bed = $0 }
-            ),
-            windDownCueEnabled: Binding(
-                get: { model.rhythm.windDownCueEnabled },
-                set: { model.rhythm.windDownCueEnabled = $0 }
-            ),
-            detectedTimezoneJumpHours: model.rhythm.detectedTimezoneJumpHours,
-            activeTravelSummary: travelCard,
-            onStartTravel: { destination, offsetHours in
-                model.rhythm.startTravelShift(destination: destination, offsetHours: offsetHours)
-            },
-            onClearTravel: { model.rhythm.clearTravelShift() }
-        )
-    }
-
-    private var intelligencePane: some View {
-        IntelligenceControlPane(
-            cameraSafeEnabled: Binding(
-                get: { model.contextMonitor.cameraSafeEnabled },
-                set: { model.contextMonitor.cameraSafeEnabled = $0 }
-            ),
-            isCameraActive: model.contextMonitor.isCameraActive,
-            cinemaModeEnabled: Binding(
-                get: { model.contextMonitor.cinemaModeEnabled },
-                set: { model.contextMonitor.cinemaModeEnabled = $0 }
-            ),
-            activeCinemaApp: model.contextMonitor.activeCinemaApp,
-            syncMacAppearance: Binding(
-                get: { model.contextMonitor.syncMacAppearance },
-                set: { model.contextMonitor.syncMacAppearance = $0 }
-            ),
-            hotkeysEnabled: Binding(
-                get: { model.hotkeys.enabled },
-                set: { model.hotkeys.enabled = $0 }
-            ),
-            hotkeyItems: EmberHotkeyAction.allCases.map { ($0.title, $0.shortcutLabel) },
-            cliStatusMessage: model.cliStatusMessage,
-            onInstallCLI: { model.installCLI() }
-        )
+        .listRowBackground(SidebarRowBackground(isSelected: isSelected, isFocused: isSidebarFocused))
     }
 }
+
+/// Lies over the selection macOS draws, which comes in the system accent or a grey, and draws the only pill there is. It has to
+/// be opaque for that.
+private struct SidebarRowBackground: View {
+    var isSelected: Bool
+    var isFocused: Bool
+
+    var body: some View {
+        Theme.coal.overlay {
+            if isSelected {
+                let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+                shape
+                    .fill(Theme.coalRaised)
+                    .overlay(shape.strokeBorder(isFocused ? Theme.ash2 : Theme.steel, lineWidth: Theme.hairline))
+                    .padding(.horizontal, 10)
+            }
+        }
+    }
+}
+
+// MARK: - Your light
+
+private struct LightControlPane: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        ControlPane {
+            MenuBarView(inMainWindow: true)
+                .environment(\.panelClockRunning, true)
+                .frame(maxWidth: .infinity)
+            NudgeCard()
+            spectralInstrumentSlot
+        }
+        // The arrow keys and VoiceOver leave a preview on screen, and the way back is here.
+        .onDisappear { model.endScrub() }
+    }
+
+    /// The spectral observatory replaces the plain numeric summary card.
+    private var spectralInstrumentSlot: some View {
+        SpectralInstrumentView(model: model)
+    }
+}
+
+/// The same nudges the shortcuts and the menu bar icon make.
+private struct NudgeCard: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        CoalCard("Fine-tune") {
+            ControlSlider(
+                title: "Color temperature",
+                value: Binding(
+                    get: { model.manualKelvinOffset },
+                    set: { model.handleCommand(.setManual(kelvin: model.state.kelvin + $0, dim: nil)) }
+                ),
+                range: -1200 ... 1200,
+                step: 50,
+                neutral: 0,
+                reading: ControlFormat.kelvinOffset(model.manualKelvinOffset),
+                ends: ("Warmer", "Cooler")
+            )
+            ControlSlider(
+                title: "Brightness",
+                value: Binding(
+                    get: { model.manualDimOffset },
+                    set: { model.handleCommand(.setManual(kelvin: nil, dim: model.state.dim + $0)) }
+                ),
+                range: -0.35 ... 0.35,
+                step: 0.01,
+                neutral: 0,
+                reading: ControlFormat.percentOffset(model.manualDimOffset),
+                ends: ("Dimmer", "Brighter")
+            )
+            ControlNote("Added to the schedule on every display until you reset it or quit Ember.")
+        } accessory: {
+            Button("Reset") { model.resetManualOverride() }
+                .buttonStyle(ControlPillStyle())
+                .disabled(model.manualKelvinOffset == 0 && model.manualDimOffset == 0)
+                .accessibilityLabel("Reset fine-tuning")
+        }
+        .disabled(!model.isActive)
+    }
+}
+
+// MARK: - Settings
 
 struct SettingsWindowView: View {
     @EnvironmentObject private var model: AppModel
@@ -380,8 +313,20 @@ struct AboutPane: View {
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 380, alignment: .leading)
+            // CC BY-SA asks for a link to the license. Inside a `Text` the keyboard can't reach one.
+            if let license = URL(string: "https://creativecommons.org/licenses/by-sa/4.0/") {
+                Link(destination: license) {
+                    Text("Spectral weights derived from CIE S 026:2018, CIE 1951, and CIE 1931 datasets (\(Text("CC BY-SA 4.0").underline())).")
+                        .font(.system(size: 11)).foregroundStyle(Theme.ash2)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: 380, alignment: .leading)
+            }
         }
         .padding(28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+        // Without the zeros the split view takes the height of this text at its narrowest, 3,600 pt, for a minimum, and the
+        // whole window lays out off screen.
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .bottomLeading)
     }
 }

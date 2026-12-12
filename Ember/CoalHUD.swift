@@ -152,6 +152,8 @@ final class CoalHUD {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.isOpaque = false
         panel.backgroundColor = .clear
+        // Coal in either system appearance. A light material behind it would show through.
+        panel.appearance = NSAppearance(named: .darkAqua)
         panel.hasShadow = true
         panel.hidesOnDeactivate = false
         panel.contentViewController = host
@@ -177,12 +179,12 @@ final class CoalHUD {
 }
 
 @MainActor
-private final class HUDState: ObservableObject {
+final class HUDState: ObservableObject {
     @Published var message = HUDMessage(title: "")
     @Published var shown = false
 }
 
-private struct CoalHUDView: View {
+struct CoalHUDView: View {
     @ObservedObject var state: HUDState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -201,6 +203,7 @@ private struct CoalHUDView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(state.message.title)
                         .emberLabel(12)
+                        .monospacedDigit()
                         .foregroundStyle(Theme.ashInk)
                         .lineLimit(1)
 
@@ -217,13 +220,15 @@ private struct CoalHUDView: View {
                 ProgressHairline(progress: progress)
             }
         }
+        // One width for every step of a scrub. Sized to its text, the pill would shift sideways with each digit.
+        .frame(width: state.message.progress == nil ? nil : 168, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
         .fixedSize(horizontal: true, vertical: true)
-        .background(PanelMaterial(surface: Theme.coal, opacity: 0.84))
+        .background(PanelMaterial(surface: Theme.coal, opacity: 0.92))
         .clipShape(shape)
         .overlay(
-            shape.stroke(Theme.steel, lineWidth: Theme.hairline)
+            shape.strokeBorder(Theme.steel, lineWidth: Theme.hairline)
         )
         .scaleEffect(reduceMotion ? 1 : (state.shown ? 1 : 0.97))
         .offset(y: reduceMotion ? 0 : (state.shown ? 0 : 4))

@@ -14,6 +14,8 @@
 		0BD77B5E441B2A5EF34A037A /* LicenseKit in Frameworks */ = {isa = PBXBuildFile; productRef = 87F65F9CF7A74115C8B5E45A /* LicenseKit */; };
 		0E522B8FEFF750415B8F62A5 /* DawnBoostHalo.metal in Sources */ = {isa = PBXBuildFile; fileRef = BB4C674EAFD3055523189A6F /* DawnBoostHalo.metal */; };
 		0F94F0D5E0D4DCFD7DCAF7C8 /* LocationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58D084BB873222B06781302E /* LocationService.swift */; };
+		145A7138332B89E9A917E2DE /* SpectralInstrumentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4D657A6677D75C3328529B6 /* SpectralInstrumentView.swift */; };
+		14691E5A7E70DCCDB1700D52 /* RoomSyncControlPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = F486E34E2E3CA532508E7D97 /* RoomSyncControlPane.swift */; };
 		14A3CE8E0B4339EC31297DDD /* SleepScheduleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE97F4CC41BAF4D1450AB26F /* SleepScheduleView.swift */; };
 		1598FC46C06C7E7C72B39118 /* PreferencesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 464EC65D7072A250F85349B0 /* PreferencesView.swift */; };
 		180B7DD41274E9840D02D8A1 /* FluxGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35FFAEBA297BB5AB64F260E5 /* FluxGuard.swift */; };
@@ -22,7 +24,6 @@
 		2182B97040CD500FBE0978E3 /* NightShift.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A2B92CBF94C08F3AE0A4B34 /* NightShift.swift */; };
 		25E9300B753D721374F8656D /* DisplayEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABE644841B4F82012455FD0C /* DisplayEngine.swift */; };
 		2904A0B0AAEFB8726715908C /* LicenseWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB35145602039572AE901292 /* LicenseWindow.swift */; };
-		2991B31EB34E4C23EDCD9DFA /* ControlRoomViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69A1CF6A843E764D50D5565A /* ControlRoomViews.swift */; };
 		2BE6DAC1D01379647D97286B /* MenuBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8861D3BFCFDDD1016F2D7F96 /* MenuBarView.swift */; };
 		2D3CE7B0662BBD424EB2CF2C /* Analytics.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAD9455B3FFDAD6D6E3A052C /* Analytics.swift */; };
 		2DC51342D44D81EB216A1AAC /* MenuBarMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47D46140053FF98D187778E0 /* MenuBarMark.swift */; };
@@ -32,8 +33,11 @@
 		365F1E4EFD54E6B49002E7EC /* AmbientLightSensor.swift in Sources */ = {isa = PBXBuildFile; fileRef = D36753A7B94F9B687E68963E /* AmbientLightSensor.swift */; };
 		379998156D147812ACEA75C3 /* CircadianRhythm.swift in Sources */ = {isa = PBXBuildFile; fileRef = F836B5213185653D3C45ADB3 /* CircadianRhythm.swift */; };
 		395D63B61D3563C0886CDDC2 /* LensTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D4F51ECE327FF983EF4918A /* LensTests.swift */; };
+		3ABD0216A81EC30FE831F890 /* DisplaysControlPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = 951FB3C437F5A82C9F4FFE58 /* DisplaysControlPane.swift */; };
 		3E97FD84B1A13A17C4B89445 /* ColorScience.swift in Sources */ = {isa = PBXBuildFile; fileRef = C40145203E88BCB434A93106 /* ColorScience.swift */; };
 		3F6CB064F2B0AA442F8E769B /* PostHog in Frameworks */ = {isa = PBXBuildFile; productRef = 31EEA72BCF5F671A6158A047 /* PostHog */; };
+		44910BF642E39412FAC1EAF7 /* CircadianOrbitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AD27215A132D1AB8E464862 /* CircadianOrbitView.swift */; };
+		45A24800614E26F24D66492C /* DisplayStageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AFB450B4CE3A4779F497AA5 /* DisplayStageView.swift */; };
 		479B5CD6BAA22610DD365423 /* ember-cli in Resources */ = {isa = PBXBuildFile; fileRef = 6D60D6317773698A8429619B /* ember-cli */; };
 		52DBE61C71523905DC2FC42D /* DayDial.swift in Sources */ = {isa = PBXBuildFile; fileRef = D279F5A818C128CB3DB8EED6 /* DayDial.swift */; };
 		570FA4B23EC19843FF5EDDEB /* AppModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0906923197AB189DCD84B0A0 /* AppModelTests.swift */; };
@@ -54,6 +58,7 @@
 		8962BC36FC53074A4050F3C6 /* ScheduleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E7063E306BF5B9BA797648B /* ScheduleTests.swift */; };
 		89AFC8267FE746FA2E060C27 /* EmberLens.metal in Sources */ = {isa = PBXBuildFile; fileRef = 009B811E6F5AE8E289731901 /* EmberLens.metal */; };
 		93A9070D11601470BE9B7D9E /* OpticalVeil.metal in Sources */ = {isa = PBXBuildFile; fileRef = EEAB6B75A10FB08D94741B26 /* OpticalVeil.metal */; };
+		93FCC57F158C7A7F624B19DD /* RhythmControlPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A8553A14D581149773A2188 /* RhythmControlPane.swift */; };
 		97FB1CDBFB5A96703E684F4F /* MetalOpticsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52A32246C2978B41D8B039A9 /* MetalOpticsTests.swift */; };
 		9DA2F621A02C20363E73016E /* GlobalHotkeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = 389E205C2A293EE703038B77 /* GlobalHotkeys.swift */; };
 		9FC0D2E39705A60FB2F07825 /* AnalyticsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30DD810B25916D7765EC8931 /* AnalyticsTests.swift */; };
@@ -65,12 +70,15 @@
 		AF96B136CDA4A331F06690CC /* SolarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A3041D62A00584181B6223E /* SolarTests.swift */; };
 		B73A4513E54955D7B3398251 /* CoalHUD.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEDA2DCBEE0CF8038727704F /* CoalHUD.swift */; };
 		BE6080A33BC8738C0EBDB591 /* FadeBenchmarkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24B94FD76E350C9C19B65AA5 /* FadeBenchmarkTests.swift */; };
+		BF60FB7EAC250557E073B088 /* ControlPrimitives.swift in Sources */ = {isa = PBXBuildFile; fileRef = F22E911E865EAE7F21926EA4 /* ControlPrimitives.swift */; };
 		C2181A13B04AA0EA828F0A1D /* ColorApps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 133B8690463D9CBFBF76DCA9 /* ColorApps.swift */; };
 		C8204E8784488C62BD3B3158 /* MergedKernelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A955B92B5FC90AE6400671E8 /* MergedKernelTests.swift */; };
 		CB4942C4EE9E5D1235318E28 /* ContextAndRhythmTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC9D93802FC88275D7F7FD77 /* ContextAndRhythmTests.swift */; };
 		CF244C88743D1CC26FDA58F2 /* MainWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5706D96D080300FC878B3AA5 /* MainWindow.swift */; };
 		D797DF182B1803452267680B /* RoomLightSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 149F4920DFA6C7F36DDDAA2F /* RoomLightSync.swift */; };
 		DC73C7A1AFA73AC24D415E20 /* LocationServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3E2644AADB6AAC3C73D8AB1 /* LocationServiceTests.swift */; };
+		E03442210F1E80261B0256F3 /* ControlRoomRenderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 031F29A6DF5E09C85420CAD5 /* ControlRoomRenderTests.swift */; };
+		E110CDDE5E7EFA4461D31B54 /* IntelligenceControlPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = 914CF12051D643D174E5AA17 /* IntelligenceControlPane.swift */; };
 		E238619C6876BC28D352146F /* StatusItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEEEBA365F0E9DEA369F9B3B /* StatusItem.swift */; };
 		E45FB08E441A143BC02547B3 /* Installation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C477123C637BF589E1C3D0EF /* Installation.swift */; };
 		E87E30852B4E3B0863F7884D /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E9067BF3BE6B3B48DB3B5FE /* AppModel.swift */; };
@@ -105,6 +113,7 @@
 
 /* Begin PBXFileReference section */
 		009B811E6F5AE8E289731901 /* EmberLens.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = EmberLens.metal; sourceTree = "<group>"; };
+		031F29A6DF5E09C85420CAD5 /* ControlRoomRenderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlRoomRenderTests.swift; sourceTree = "<group>"; };
 		0906923197AB189DCD84B0A0 /* AppModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelTests.swift; sourceTree = "<group>"; };
 		0BD66A22F293D40A5CBB5111 /* PanelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelTests.swift; sourceTree = "<group>"; };
 		1146318C4ADF0362CB1CD8CD /* PerformanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerformanceTests.swift; sourceTree = "<group>"; };
@@ -127,13 +136,14 @@
 		3FD152F594A5DA75DF7C1E1D /* EmberTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = EmberTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		464EC65D7072A250F85349B0 /* PreferencesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreferencesView.swift; sourceTree = "<group>"; };
 		47D46140053FF98D187778E0 /* MenuBarMark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarMark.swift; sourceTree = "<group>"; };
+		4A8553A14D581149773A2188 /* RhythmControlPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RhythmControlPane.swift; sourceTree = "<group>"; };
 		4BE717987986DF06AD5FA34F /* OpticalApertureOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpticalApertureOverlay.swift; sourceTree = "<group>"; };
 		511602227DCF6AF7601F6901 /* IconTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IconTests.swift; sourceTree = "<group>"; };
 		52A32246C2978B41D8B039A9 /* MetalOpticsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalOpticsTests.swift; sourceTree = "<group>"; };
 		560FB4DBE6731C4343D82111 /* ColorAppsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColorAppsTests.swift; sourceTree = "<group>"; };
 		5706D96D080300FC878B3AA5 /* MainWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainWindow.swift; sourceTree = "<group>"; };
 		58D084BB873222B06781302E /* LocationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationService.swift; sourceTree = "<group>"; };
-		69A1CF6A843E764D50D5565A /* ControlRoomViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlRoomViews.swift; sourceTree = "<group>"; };
+		5AFB450B4CE3A4779F497AA5 /* DisplayStageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayStageView.swift; sourceTree = "<group>"; };
 		6A2B92CBF94C08F3AE0A4B34 /* NightShift.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NightShift.swift; sourceTree = "<group>"; };
 		6A3041D62A00584181B6223E /* SolarTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SolarTests.swift; sourceTree = "<group>"; };
 		6CAE35547587C569FED267CB /* OpticalAndHardwareTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpticalAndHardwareTests.swift; sourceTree = "<group>"; };
@@ -147,10 +157,14 @@
 		872DCC7E1244A51D15697EAD /* UpdatesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdatesTests.swift; sourceTree = "<group>"; };
 		8861D3BFCFDDD1016F2D7F96 /* MenuBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarView.swift; sourceTree = "<group>"; };
 		89B739B4C41E8AEB420CBF88 /* EmberLens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmberLens.swift; sourceTree = "<group>"; };
+		8AD27215A132D1AB8E464862 /* CircadianOrbitView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CircadianOrbitView.swift; sourceTree = "<group>"; };
+		914CF12051D643D174E5AA17 /* IntelligenceControlPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IntelligenceControlPane.swift; sourceTree = "<group>"; };
 		9462733D447703C321C33D92 /* AmbientAndRoomSyncTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AmbientAndRoomSyncTests.swift; sourceTree = "<group>"; };
+		951FB3C437F5A82C9F4FFE58 /* DisplaysControlPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplaysControlPane.swift; sourceTree = "<group>"; };
 		9B5E3461D20AC34B06E3EDF9 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		9D4F51ECE327FF983EF4918A /* LensTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LensTests.swift; sourceTree = "<group>"; };
 		9E9067BF3BE6B3B48DB3B5FE /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		A4D657A6677D75C3328529B6 /* SpectralInstrumentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpectralInstrumentView.swift; sourceTree = "<group>"; };
 		A95260C272EDB245CA336719 /* Updates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Updates.swift; sourceTree = "<group>"; };
 		A955B92B5FC90AE6400671E8 /* MergedKernelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MergedKernelTests.swift; sourceTree = "<group>"; };
 		AAD9455B3FFDAD6D6E3A052C /* Analytics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Analytics.swift; sourceTree = "<group>"; };
@@ -178,7 +192,9 @@
 		EACEA52B65BD35F34BA1742A /* SpectralScience.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpectralScience.swift; sourceTree = "<group>"; };
 		ED26FA11AE7FFC52DC8BE916 /* Intents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Intents.swift; sourceTree = "<group>"; };
 		EEAB6B75A10FB08D94741B26 /* OpticalVeil.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = OpticalVeil.metal; sourceTree = "<group>"; };
+		F22E911E865EAE7F21926EA4 /* ControlPrimitives.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlPrimitives.swift; sourceTree = "<group>"; };
 		F2FB412C9B79912D4FE36961 /* ContextMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextMonitor.swift; sourceTree = "<group>"; };
+		F486E34E2E3CA532508E7D97 /* RoomSyncControlPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomSyncControlPane.swift; sourceTree = "<group>"; };
 		F836B5213185653D3C45ADB3 /* CircadianRhythm.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CircadianRhythm.swift; sourceTree = "<group>"; };
 		F8C18973B36C1F65B1821AF6 /* CommandBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandBridge.swift; sourceTree = "<group>"; };
 		FB33BC60C352742153C28C80 /* HardwareTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HardwareTests.swift; sourceTree = "<group>"; };
@@ -227,6 +243,7 @@
 				CB9205A664E1B587D19E2952 /* CircadianLedgerTests.swift */,
 				560FB4DBE6731C4343D82111 /* ColorAppsTests.swift */,
 				CC9D93802FC88275D7F7FD77 /* ContextAndRhythmTests.swift */,
+				031F29A6DF5E09C85420CAD5 /* ControlRoomRenderTests.swift */,
 				B19CF753842AF5A8A1B3E91C /* DisplayEngineTests.swift */,
 				DADEE12F4B430612B98707E8 /* ErgonomicsAndBridgeTests.swift */,
 				24B94FD76E350C9C19B65AA5 /* FadeBenchmarkTests.swift */,
@@ -258,18 +275,21 @@
 				9E9067BF3BE6B3B48DB3B5FE /* AppModel.swift */,
 				CCAECECB01C03E7C4363DCA5 /* Assets.xcassets */,
 				CF48A61A46822E0DED89CF21 /* CircadianLedger.swift */,
+				8AD27215A132D1AB8E464862 /* CircadianOrbitView.swift */,
 				F836B5213185653D3C45ADB3 /* CircadianRhythm.swift */,
 				BEDA2DCBEE0CF8038727704F /* CoalHUD.swift */,
 				133B8690463D9CBFBF76DCA9 /* ColorApps.swift */,
 				C40145203E88BCB434A93106 /* ColorScience.swift */,
 				F8C18973B36C1F65B1821AF6 /* CommandBridge.swift */,
 				F2FB412C9B79912D4FE36961 /* ContextMonitor.swift */,
-				69A1CF6A843E764D50D5565A /* ControlRoomViews.swift */,
+				F22E911E865EAE7F21926EA4 /* ControlPrimitives.swift */,
 				1DB46C7518A9ABD2850D0F48 /* DawnBoostEngine.swift */,
 				BB4C674EAFD3055523189A6F /* DawnBoostHalo.metal */,
 				D279F5A818C128CB3DB8EED6 /* DayDial.swift */,
 				ABE644841B4F82012455FD0C /* DisplayEngine.swift */,
 				852D388A1131BF25130542DA /* DisplayManager.swift */,
+				951FB3C437F5A82C9F4FFE58 /* DisplaysControlPane.swift */,
+				5AFB450B4CE3A4779F497AA5 /* DisplayStageView.swift */,
 				738C57AD4865B9D8A9B2012D /* Ember.entitlements */,
 				DC635EBE2AC3C4079688D51C /* EmberApp.swift */,
 				009B811E6F5AE8E289731901 /* EmberLens.metal */,
@@ -279,6 +299,7 @@
 				18B80BAE61FD3DC308587788 /* HardwareBrightness.swift */,
 				9B5E3461D20AC34B06E3EDF9 /* Info.plist */,
 				C477123C637BF589E1C3D0EF /* Installation.swift */,
+				914CF12051D643D174E5AA17 /* IntelligenceControlPane.swift */,
 				ED26FA11AE7FFC52DC8BE916 /* Intents.swift */,
 				FB35145602039572AE901292 /* LicenseWindow.swift */,
 				58D084BB873222B06781302E /* LocationService.swift */,
@@ -291,12 +312,15 @@
 				EEAB6B75A10FB08D94741B26 /* OpticalVeil.metal */,
 				DD43A23EF5E7464A6A9E285F /* PhotonKernel.swift */,
 				464EC65D7072A250F85349B0 /* PreferencesView.swift */,
+				4A8553A14D581149773A2188 /* RhythmControlPane.swift */,
 				149F4920DFA6C7F36DDDAA2F /* RoomLightSync.swift */,
+				F486E34E2E3CA532508E7D97 /* RoomSyncControlPane.swift */,
 				23CBE3BA5EB37DB0633A5B6E /* Schedule.swift */,
 				1BCD26E0C1B9B2C55DBA3442 /* ScreenPhotonSampler.swift */,
 				2109C27E486EF90CCCA3B4E9 /* SetupView.swift */,
 				CE97F4CC41BAF4D1450AB26F /* SleepScheduleView.swift */,
 				2695ACEB14831776BE171871 /* Solar.swift */,
+				A4D657A6677D75C3328529B6 /* SpectralInstrumentView.swift */,
 				EACEA52B65BD35F34BA1742A /* SpectralScience.swift */,
 				AEEEBA365F0E9DEA369F9B3B /* StatusItem.swift */,
 				3C3A434538941A02FA9EE8B4 /* Theme.swift */,
@@ -454,18 +478,21 @@
 				2D3CE7B0662BBD424EB2CF2C /* Analytics.swift in Sources */,
 				E87E30852B4E3B0863F7884D /* AppModel.swift in Sources */,
 				82EFE0B71AB440EE990A8184 /* CircadianLedger.swift in Sources */,
+				44910BF642E39412FAC1EAF7 /* CircadianOrbitView.swift in Sources */,
 				379998156D147812ACEA75C3 /* CircadianRhythm.swift in Sources */,
 				B73A4513E54955D7B3398251 /* CoalHUD.swift in Sources */,
 				C2181A13B04AA0EA828F0A1D /* ColorApps.swift in Sources */,
 				3E97FD84B1A13A17C4B89445 /* ColorScience.swift in Sources */,
 				58606B7EDC4D65B9EE61C798 /* CommandBridge.swift in Sources */,
 				F872A86D199F3B2778F9242C /* ContextMonitor.swift in Sources */,
-				2991B31EB34E4C23EDCD9DFA /* ControlRoomViews.swift in Sources */,
+				BF60FB7EAC250557E073B088 /* ControlPrimitives.swift in Sources */,
 				713CDD36C8A4625C241DB942 /* DawnBoostEngine.swift in Sources */,
 				0E522B8FEFF750415B8F62A5 /* DawnBoostHalo.metal in Sources */,
 				52DBE61C71523905DC2FC42D /* DayDial.swift in Sources */,
 				25E9300B753D721374F8656D /* DisplayEngine.swift in Sources */,
 				83718D434953D102DC3CBF51 /* DisplayManager.swift in Sources */,
+				45A24800614E26F24D66492C /* DisplayStageView.swift in Sources */,
+				3ABD0216A81EC30FE831F890 /* DisplaysControlPane.swift in Sources */,
 				78B9CA4A2393CF8AB9B1E469 /* EmberApp.swift in Sources */,
 				89AFC8267FE746FA2E060C27 /* EmberLens.metal in Sources */,
 				335C0B8F69D06DB2C551EF48 /* EmberLens.swift in Sources */,
@@ -473,6 +500,7 @@
 				9DA2F621A02C20363E73016E /* GlobalHotkeys.swift in Sources */,
 				A4A81553263E6080363D5189 /* HardwareBrightness.swift in Sources */,
 				E45FB08E441A143BC02547B3 /* Installation.swift in Sources */,
+				E110CDDE5E7EFA4461D31B54 /* IntelligenceControlPane.swift in Sources */,
 				1CA4FDD944AEC33D47F1E5AF /* Intents.swift in Sources */,
 				2904A0B0AAEFB8726715908C /* LicenseWindow.swift in Sources */,
 				0F94F0D5E0D4DCFD7DCAF7C8 /* LocationService.swift in Sources */,
@@ -485,12 +513,15 @@
 				93A9070D11601470BE9B7D9E /* OpticalVeil.metal in Sources */,
 				3275E5CB6A1AD62DC4F3B36C /* PhotonKernel.swift in Sources */,
 				1598FC46C06C7E7C72B39118 /* PreferencesView.swift in Sources */,
+				93FCC57F158C7A7F624B19DD /* RhythmControlPane.swift in Sources */,
 				D797DF182B1803452267680B /* RoomLightSync.swift in Sources */,
+				14691E5A7E70DCCDB1700D52 /* RoomSyncControlPane.swift in Sources */,
 				806B09AB638EC9B51F2A4B1D /* Schedule.swift in Sources */,
 				35AD9A71814E402B92740F57 /* ScreenPhotonSampler.swift in Sources */,
 				A01C5A37131AE9BB90CFF385 /* SetupView.swift in Sources */,
 				14A3CE8E0B4339EC31297DDD /* SleepScheduleView.swift in Sources */,
 				67859A316F0412DBA2D2E6E3 /* Solar.swift in Sources */,
+				145A7138332B89E9A917E2DE /* SpectralInstrumentView.swift in Sources */,
 				6FDC811BBC50DAB6F1BD4218 /* SpectralScience.swift in Sources */,
 				E238619C6876BC28D352146F /* StatusItem.swift in Sources */,
 				0A88189C97FFF6ABA8117EA4 /* Theme.swift in Sources */,
@@ -509,6 +540,7 @@
 				EB5E37E0A49776855CB3FDFE /* CircadianLedgerTests.swift in Sources */,
 				F65FBFB2878DE126886F5C8F /* ColorAppsTests.swift in Sources */,
 				CB4942C4EE9E5D1235318E28 /* ContextAndRhythmTests.swift in Sources */,
+				E03442210F1E80261B0256F3 /* ControlRoomRenderTests.swift in Sources */,
 				1B9CECEFD2B0E1E2CF18E217 /* DisplayEngineTests.swift in Sources */,
 				6535BFBC0B51C222F78E8113 /* ErgonomicsAndBridgeTests.swift in Sources */,
 				BE6080A33BC8738C0EBDB591 /* FadeBenchmarkTests.swift in Sources */,
