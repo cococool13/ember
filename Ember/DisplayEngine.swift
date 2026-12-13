@@ -59,10 +59,6 @@ enum DisplayEngine {
         }
     }
 
-    static func apply(_ state: LightState) {
-        apply(Target(state))
-    }
-
     /// Daylight. Channel gains are relative to 6500K, so this is an identity tint.
     static func isNeutral(_ target: Target) -> Bool {
         let slack = 0.004
@@ -85,7 +81,6 @@ enum DisplayEngine {
         var darkroom = false
         var useBradford = true
         var useHardwareDimming = true
-        var useFormulaFastPath = true
         var perDisplayTargets: [CGDirectDisplayID: Target] = [:]
         var displayPrimaries: [CGDirectDisplayID: DisplayPrimaries] = [:]
     }
@@ -96,16 +91,91 @@ enum DisplayEngine {
         lock.unlock()
     }
 
+    /// Current Candle Breath software-dim multiplier in `[0.0, 1.0]` (`1.0` = inactive).
+    static var currentBreathMultiplier: Double {
+        lock.lock()
+        let value = breathMultiplier
+        lock.unlock()
+        return value
+    }
+
+    /// Mirrors `AppModel.isRunningTests` without crossing `@MainActor` isolation.
+    private static let isRunningTests: Bool = {
+        let env = ProcessInfo.processInfo.environment
+        if env["XCTestConfigurationFilePath"] != nil
+            || env["XCTestSessionIdentifier"] != nil
+            || env["XCTestBundlePath"] != nil
+        {
+            return true
+        }
+        #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-UITesting") {
+                return true
+            }
+        #endif
+        return ProcessInfo.processInfo.arguments.contains { $0.contains("xctest") }
+    }()
+
+    /// Sets the lock-guarded Candle Breath software-dim multiplier (`0.0...1.0`).
+    /// Applied strictly AFTER the hardware dimming split so physical backlights stay
+    /// untouched during bedtime breath modulation. Outside tests, schedules a coalesced
+    /// LUT refresh so standalone breath updates (including daytime "Preview breath") take
+    /// effect immediately.
+    static func setBreath(_ multiplier: Double) {
+        let clamped = multiplier.isFinite ? min(1.0, max(0.0, multiplier)) : 1.0
+        lock.lock()
+        let changed = abs(breathMultiplier - clamped) >= 0.0005
+        breathMultiplier = clamped
+        guard changed, !Self.isRunningTests else {
+            lock.unlock()
+            return
+        }
+        pending.repeatsFrame = true
+        let start = !pending.draining
+        pending.draining = true
+        lock.unlock()
+        if start {
+            queue.async {
+                DisplayEngine.drain()
+            }
+        }
+    }
+
+    /// What to scale a display's gamma table by. See `ColorScience.lutGains`.
+    static func lutAdjustedGains(
+        kelvin: Double,
+        dim: Double,
+        darkroom: Bool,
+        darkroomMix: Double = 0.0,
+        primaries: DisplayPrimaries,
+        useBradford: Bool
+    ) -> RGBGains {
+        ColorScience.lutGains(
+            kelvin: kelvin,
+            dim: dim,
+            darkroom: darkroom,
+            darkroomMix: darkroomMix,
+            primaries: primaries,
+            useBradford: useBradford
+        )
+    }
+
     /// Show `target` (and optional per-display interpolated targets) on every display.
     /// Returns at once: the hardware write runs on `queue` with zero-allocation coalescing.
     static func apply(_ target: Target, perDisplay: [CGDirectDisplayID: Target]? = nil) {
         submit {
             $0.target = target
             $0.perDisplayTargets = perDisplay
+            $0.repeatsFrame = false
         }
     }
 
-    /// Invalidates cached display list & hardware-control capabilities (call on display reconfiguration).
+    /// Writes the last frame once more. A backlight that has come back takes its share of the dim with it.
+    static func rewriteFrame() {
+        submit { $0.repeatsFrame = true }
+    }
+
+    /// Invalidates the cached display list and gamma tables (call on display reconfiguration).
     static func invalidateDisplayCache() {
         submit { $0.invalidateCache = true }
     }
@@ -113,10 +183,19 @@ enum DisplayEngine {
     /// Hand the display back to its ColorSync profile. Never dropped by
     /// coalescing: it runs before any target requested after it.
     static func restore() {
-        submit {
-            $0.restore = true
-            $0.target = nil
-            $0.perDisplayTargets = nil
+        lock.lock()
+        breathMultiplier = 1.0
+        pending.restore = true
+        pending.target = nil
+        pending.perDisplayTargets = nil
+        pending.repeatsFrame = false
+        let start = !pending.draining
+        pending.draining = true
+        lock.unlock()
+        if start {
+            queue.async {
+                DisplayEngine.drain()
+            }
         }
     }
 
@@ -128,6 +207,8 @@ enum DisplayEngine {
     private struct Pending {
         var restore = false
         var invalidateCache = false
+        /// The last frame goes out once more, with the breath and the backlights as they are now.
+        var repeatsFrame = false
         var target: Target?
         var perDisplayTargets: [CGDirectDisplayID: Target]?
         var draining = false
@@ -138,6 +219,7 @@ enum DisplayEngine {
     /// Guarded by `lock`.
     private static var pending = Pending()
     private static var renderOptions = RenderOptions()
+    private static var breathMultiplier: Double = 1.0
 
     private static func currentOptions() -> RenderOptions {
         lock.lock()
@@ -163,20 +245,23 @@ enum DisplayEngine {
         while true {
             lock.lock()
             let work = pending
-            let hasWork = work.restore || work.invalidateCache || work.target != nil
+            let hasWork = work.restore || work.invalidateCache || work.target != nil || work.repeatsFrame
             pending = Pending(draining: hasWork)
             lock.unlock()
             guard hasWork else { return }
             if work.invalidateCache {
                 cachedDisplays = nil
-                cachedHardwareSupport.removeAll()
                 baselines.removeAll()
             }
             if work.restore {
                 writeRestore()
             }
             if let target = work.target {
+                lastWrittenTarget = target
+                lastWrittenPerDisplay = work.perDisplayTargets
                 write(target, framePerDisplay: work.perDisplayTargets)
+            } else if work.repeatsFrame {
+                write(lastWrittenTarget ?? .neutral, framePerDisplay: lastWrittenPerDisplay)
             }
         }
     }
@@ -184,7 +269,8 @@ enum DisplayEngine {
     // Everything below runs on `queue` only.
 
     private static var cachedDisplays: [CGDirectDisplayID]?
-    private static var cachedHardwareSupport: [CGDirectDisplayID: Bool] = [:]
+    private static var lastWrittenTarget: Target?
+    private static var lastWrittenPerDisplay: [CGDirectDisplayID: Target]?
 
     private static func activeDisplays() -> [CGDirectDisplayID] {
         if let cached = cachedDisplays, !cached.isEmpty {
@@ -199,20 +285,13 @@ enum DisplayEngine {
         return list
     }
 
-    private static func supportsHardwareDimming(for displayID: CGDirectDisplayID) -> Bool {
-        if let cached = cachedHardwareSupport[displayID] {
-            return cached
-        }
-        let supported = HardwareBrightnessController.shared.supportsHardwareControl(for: displayID)
-        cachedHardwareSupport[displayID] = supported
-        return supported
-    }
-
     private static func write(_ target: Target, framePerDisplay: [CGDirectDisplayID: Target]?) {
         let options = currentOptions()
+        let breath = currentBreathMultiplier
+        let breathNeutral = abs(breath - 1.0) < 0.001
         let perDisplay = framePerDisplay ?? options.perDisplayTargets
         let hasPerDisplayOverrides = !perDisplay.isEmpty
-        if !options.darkroom, target.darkroomMix < 0.004, !hasPerDisplayOverrides, isNeutral(target) {
+        if !options.darkroom, target.darkroomMix < 0.004, !hasPerDisplayOverrides, breathNeutral, isNeutral(target) {
             // Writing an identity table would still replace the display profile.
             if !usingSystemProfile {
                 writeRestore()
@@ -226,10 +305,10 @@ enum DisplayEngine {
         for displayID in displays {
             let displayTarget = perDisplay[displayID] ?? target
             let effectiveDarkroomMix = options.darkroom ? 1.0 : displayTarget.darkroomMix
-            if effectiveDarkroomMix < 0.004, isNeutral(displayTarget) {
+            if effectiveDarkroomMix < 0.004, breathNeutral, isNeutral(displayTarget) {
                 HardwareBrightnessController.shared.restore(displayID: displayID)
                 let base = baseline(for: displayID)
-                if options.useFormulaFastPath, base.isLinearIdentity {
+                if base.isLinearIdentity {
                     _ = CGSetDisplayTransferByFormula(displayID, 0, 1, 1, 0, 1, 1, 0, 1, 1)
                 } else {
                     _ = CGSetDisplayTransferByTable(displayID, UInt32(base.red.count), base.red, base.green, base.blue)
@@ -237,14 +316,17 @@ enum DisplayEngine {
                 continue
             }
             anyNonNeutral = true
-            let softwareDim: Double
-            if options.useHardwareDimming, supportsHardwareDimming(for: displayID) {
-                softwareDim = HardwareBrightnessController.shared.applyDim(displayTarget.dim, for: displayID)
+            let baseSoftwareDim: Double
+            if options.useHardwareDimming {
+                baseSoftwareDim = HardwareBrightnessController.shared.applyDim(displayTarget.dim, for: displayID)
             } else {
-                softwareDim = displayTarget.dim
+                // On a backlight that is still lowered the dim would count twice.
+                HardwareBrightnessController.shared.restore(displayID: displayID)
+                baseSoftwareDim = displayTarget.dim
             }
+            let softwareDim = min(1.0, max(0.0, baseSoftwareDim * breath))
             let primaries = options.displayPrimaries[displayID] ?? .sRGB
-            let gains = ColorScience.channelGains(
+            let gains = lutAdjustedGains(
                 kelvin: displayTarget.kelvin,
                 dim: softwareDim,
                 darkroom: options.darkroom,
@@ -252,13 +334,7 @@ enum DisplayEngine {
                 primaries: primaries,
                 useBradford: options.useBradford
             )
-            wrote = apply(
-                display: displayID,
-                red: gains.r,
-                green: gains.g,
-                blue: gains.b,
-                preferFormula: options.useFormulaFastPath
-            ) || wrote
+            wrote = apply(display: displayID, red: gains.r, green: gains.g, blue: gains.b) || wrote
         }
         if !anyNonNeutral {
             if !usingSystemProfile {
@@ -277,17 +353,16 @@ enum DisplayEngine {
 
     /// Tinted frames that reached the displays. Read after `flush()`.
     private(set) static var writes = 0
-    /// Duration of the last display hardware write in microseconds.
-    private(set) static var lastWriteMicroseconds: Double = 0
     /// Whether the last write used the microsecond formula fast-path or the 1024-entry LUT.
     private(set) static var lastWritePath: WritePath = .none
 
     private static func writeRestore() {
-        HardwareBrightnessController.shared.restoreAll()
+        HardwareBrightnessController.shared.restoreAllAndWait(timeout: 0.35)
         CGDisplayRestoreColorSyncSettings()
         baselines.removeAll()
         cachedDisplays = nil
-        cachedHardwareSupport.removeAll()
+        lastWrittenTarget = nil
+        lastWrittenPerDisplay = nil
         usingSystemProfile = true
         lastWritePath = .none
     }
@@ -296,7 +371,7 @@ enum DisplayEngine {
     /// This gain does not measure melanopic exposure; display spectra vary.
     /// No cut at or above daylight, so the day phase stays true color.
     static func melanopicBlueCut(kelvin: Double) -> Double {
-        let t = min(1, max(0, (kelvin - 1800) / (Schedule.dayKelvin - 1800)))
+        let t = min(1, max(0, (ColorScience.usable(kelvin) - 1800) / (Schedule.dayKelvin - 1800)))
         return 0.58 + 0.42 * t
     }
 
@@ -351,20 +426,13 @@ enum DisplayEngine {
         }
     }
 
-    private static func apply(
-        display: CGDirectDisplayID,
-        red: Double,
-        green: Double,
-        blue: Double,
-        preferFormula: Bool = true
-    ) -> Bool {
-        let start = CFAbsoluteTimeGetCurrent()
+    private static func apply(display: CGDirectDisplayID, red: Double, green: Double, blue: Double) -> Bool {
         let base = baseline(for: display)
         let r = CGGammaValue(min(1, max(0, red)))
         let g = CGGammaValue(min(1, max(0, green)))
         let b = CGGammaValue(min(1, max(0, blue)))
 
-        if preferFormula, base.isLinearIdentity {
+        if base.isLinearIdentity {
             let err = CGSetDisplayTransferByFormula(
                 display,
                 0, r, 1,
@@ -372,7 +440,6 @@ enum DisplayEngine {
                 0, b, 1
             )
             if err == .success {
-                lastWriteMicroseconds = (CFAbsoluteTimeGetCurrent() - start) * 1_000_000
                 lastWritePath = .formulaFastPath
                 return true
             }
@@ -383,7 +450,6 @@ enum DisplayEngine {
         scale(base.blue, by: blue, into: &scratch.blue)
         let ok = CGSetDisplayTransferByTable(display, UInt32(base.red.count), scratch.red, scratch.green, scratch.blue)
             == .success
-        lastWriteMicroseconds = (CFAbsoluteTimeGetCurrent() - start) * 1_000_000
         lastWritePath = .gammaTable
         return ok
     }
@@ -628,10 +694,21 @@ final class DisplayFader {
 /// returns false or `stop()` runs. A CADisplayLink paces with the panel's
 /// compositor, so a 120 Hz screen gets 120 gamma steps a second instead of a
 /// fixed 30 Hz timer that steps visibly.
+///
+/// Includes a 16 ms initial step kick and 35 ms startup watchdog that falls back
+/// to a 60 Hz Timer if `CADisplayLink` fails to fire under test/virtual-display load,
+/// seamlessly yielding back to `CADisplayLink` as soon as a display-link tick arrives.
 @MainActor
 final class FrameClock: NSObject {
+    static let startupKickSeconds: TimeInterval = 0.016
+    static let displayLinkWatchdogSeconds: TimeInterval = 0.035
+
     private var link: CADisplayLink?
     private var timer: Timer?
+    private var startupKickTimer: Timer?
+    private var watchdogTimer: Timer?
+    private var receivedDisplayLinkTick = false
+    private var isStopped = false
     private let frame: () -> Bool
 
     /// `isAsleep` is injectable so tests can simulate displays that are off.
@@ -642,17 +719,14 @@ final class FrameClock: NSObject {
         self.frame = frame
         super.init()
         if let screen = Self.drivingScreen(isAsleep: isAsleep) {
-            let link = screen.displayLink(target: self, selector: #selector(step))
+            let link = screen.displayLink(target: self, selector: #selector(displayLinkStep))
             let fastest = Float(max(60, screen.maximumFramesPerSecond))
             link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: fastest, preferred: fastest)
             link.add(to: .main, forMode: .common)
             self.link = link
+            scheduleDisplayLinkWatchdogs()
         } else {
-            let timer = Timer(timeInterval: DisplayFader.fallbackFrameSeconds, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.step() }
-            }
-            RunLoop.main.add(timer, forMode: .common)
-            self.timer = timer
+            startFallbackTimer()
         }
     }
 
@@ -668,24 +742,87 @@ final class FrameClock: NSObject {
             .max(by: { $0.maximumFramesPerSecond < $1.maximumFramesPerSecond })
     }
 
-    @objc private func step() {
+    private func scheduleDisplayLinkWatchdogs() {
+        let kick = Timer(timeInterval: Self.startupKickSeconds, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleStartupKick() }
+        }
+        RunLoop.main.add(kick, forMode: .common)
+        startupKickTimer = kick
+
+        let watchdog = Timer(timeInterval: Self.displayLinkWatchdogSeconds, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleWatchdogExpired() }
+        }
+        RunLoop.main.add(watchdog, forMode: .common)
+        watchdogTimer = watchdog
+    }
+
+    private func handleStartupKick() {
+        startupKickTimer = nil
+        guard !isStopped, !receivedDisplayLinkTick else { return }
+        step()
+    }
+
+    private func handleWatchdogExpired() {
+        watchdogTimer = nil
+        guard !isStopped, !receivedDisplayLinkTick else { return }
+        step()
+        if !isStopped, !receivedDisplayLinkTick, timer == nil {
+            startFallbackTimer()
+        }
+    }
+
+    private func startFallbackTimer() {
+        guard !isStopped, timer == nil else { return }
+        let fallback = Timer(timeInterval: DisplayFader.fallbackFrameSeconds, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.fallbackStep() }
+        }
+        RunLoop.main.add(fallback, forMode: .common)
+        timer = fallback
+    }
+
+    @objc private func displayLinkStep() {
+        guard !isStopped else { return }
+        if !receivedDisplayLinkTick {
+            receivedDisplayLinkTick = true
+            startupKickTimer?.invalidate()
+            startupKickTimer = nil
+            watchdogTimer?.invalidate()
+            watchdogTimer = nil
+            timer?.invalidate()
+            timer = nil
+        }
+        step()
+    }
+
+    private func fallbackStep() {
+        guard !isStopped, !receivedDisplayLinkTick else { return }
+        step()
+    }
+
+    private func step() {
+        guard !isStopped else { return }
         if !frame() {
             stop()
         }
     }
 
     func stop() {
+        isStopped = true
         link?.invalidate()
         link = nil
         timer?.invalidate()
         timer = nil
+        startupKickTimer?.invalidate()
+        startupKickTimer = nil
+        watchdogTimer?.invalidate()
+        watchdogTimer = nil
     }
 }
 
 enum Temperature {
     /// Tanner Helland / Planckian approximation, channels in 0...1.
     static func rgb(kelvin: Double) -> (r: Double, g: Double, b: Double) {
-        let k = min(max(kelvin, 1000), 40000) / 100
+        let k = min(max(ColorScience.usable(kelvin), 1000), 40000) / 100
         let r: Double
         let g: Double
         let b: Double

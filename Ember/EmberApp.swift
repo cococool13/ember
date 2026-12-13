@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 @main
@@ -25,11 +26,20 @@ struct EmberApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var model: AppModel?
+    var model: AppModel?
     @MainActor private var windows: EmberWindows?
     @MainActor private var status: StatusItem?
     @MainActor private var setup: SetupController?
     @MainActor private var license: LicenseController?
+    /// Not run yet. AppKit hands over the URL that launched Ember before launching has finished, when there is no model to run it on.
+    @MainActor private var waitingURLs: [URL] = []
+    /// At launch nobody knows yet whether there is a license, and for a moment everybody is locked out.
+    @MainActor private var isLicenseKnown = false
+    @MainActor private var licenseCheck: AnyCancellable?
+    // Tests put their own here.
+    @MainActor var makeModel: () -> AppModel = { AppModel() }
+    /// Whether the license check is over, license or not. Nil when there is no check.
+    @MainActor var isLicenseChecked: AnyPublisher<Bool, Never>?
 
     func applicationDidFinishLaunching(_: Notification) {
         if !AppModel.isRunningTests {
@@ -43,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let startupStart = ProcessInfo.processInfo.systemUptime
         #endif
         NSApp.setActivationPolicy(UserDefaults.standard.bool(forKey: "showDockIcon") ? .regular : .accessory)
-        let model = AppModel()
+        let model = makeModel()
         self.model = model
         #if DEBUG
             let modelReady = ProcessInfo.processInfo.systemUptime
@@ -63,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !AppModel.isRunningTests {
             let license = LicenseController(model: model)
             self.license = license
+            isLicenseChecked = license.licensing.$state.map { $0 != .unknown }.eraseToAnyPublisher()
             license.start()
         }
         model.showSetup = { [weak self, weak model, weak status] in
@@ -90,6 +101,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
         // Off the launch path: Sparkle only schedules its first check here.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Updates.shared.start() }
+        waitForLicense()
+        runWaitingURLs()
         #if DEBUG
             if benchmarkStartup {
                 let initialized = ProcessInfo.processInfo.systemUptime - startupStart
@@ -150,12 +163,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// `ember://activate?key=…` from the purchase email, or local CLI commands (`ember://pause`, `ember://darkroom`, …).
     @MainActor func application(_: NSApplication, open urls: [URL]) {
-        for url in urls {
-            if let command = CommandBridge.parse(url: url) {
-                model?.handleCommand(command)
+        waitingURLs += urls
+        runWaitingURLs()
+    }
+
+    /// Runs what has come in, in order, as far as it can be run yet.
+    @MainActor private func runWaitingURLs() {
+        guard let model else { return }
+        while let url = waitingURLs.first {
+            let command = CommandBridge.parse(url: url)
+            if command == .nightNow || command == .breath, model.licenseLocked, !isLicenseKnown {
+                // Both do nothing without a license. The rest waits too, or `ember night` would come after the `ember resume` that
+                // was meant to end it.
+                return
+            }
+            waitingURLs.removeFirst()
+            if let command {
+                model.handleCommand(command)
             } else {
                 license?.handle(url)
             }
+        }
+    }
+
+    @MainActor private func waitForLicense() {
+        guard let isLicenseChecked else {
+            isLicenseKnown = true
+            return
+        }
+        // The next turn of the run loop: it says so before the model is unlocked.
+        licenseCheck = isLicenseChecked.first { $0 }.receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.isLicenseKnown = true
+            self?.runWaitingURLs()
         }
     }
 
@@ -165,8 +204,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_: Notification) {
         // A copy rejected before model startup never owned the display tint.
-        guard model != nil, !AppModel.isRunningTests else { return }
-        DisplayEngine.restore()
-        DisplayEngine.flush()
+        guard let model else { return }
+        if !AppModel.isRunningTests {
+            DisplayEngine.restore()
+            DisplayEngine.flush()
+        }
+        model.closeLedger()
     }
 }

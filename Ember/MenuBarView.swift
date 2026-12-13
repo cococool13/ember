@@ -8,6 +8,11 @@ struct MenuBarView: View {
     /// Renders pin the clock here; the app leaves it nil.
     var clockOverride: Date?
 
+    /// The main window is Coal whatever the system appearance.
+    private var colors: PanelColors {
+        inMainWindow || colorScheme == .dark ? .dark : .light
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             header
@@ -15,32 +20,28 @@ struct MenuBarView: View {
                 light(at: date)
             }
             .padding(.top, 12)
-            StrengthChoices(selection: $model.strength)
+            StrengthChoices(selection: $model.strength, colors: colors)
                 .disabled(model.needsOnboarding || model.licenseLocked)
                 .padding(.top, 10)
             actions
                 .padding(.top, 8)
             if !inMainWindow {
                 Spacer(minLength: 0)
-                Divider().padding(.bottom, 8)
+                Rectangle().fill(colors.line).frame(height: Theme.hairline).padding(.bottom, 8)
                 footer
             }
         }
-        .padding(.horizontal, inMainWindow ? 28 : 16)
-        .padding(.vertical, inMainWindow ? 28 : 12)
-        .frame(maxWidth: inMainWindow ? 420 : Theme.panelWidth)
+        .foregroundStyle(colors.ink)
+        .padding(.horizontal, inMainWindow ? 0 : 16)
+        .padding(.vertical, inMainWindow ? 0 : 12)
+        .frame(maxWidth: inMainWindow ? 364 : Theme.panelWidth)
         .frame(width: inMainWindow ? nil : Theme.panelWidth, height: inMainWindow ? nil : Theme.panelHeight)
-        .background {
-            if !inMainWindow {
-                // Coal in the dark; a warm paper tint of the system's light in the light.
-                PanelMaterial(surface: colorScheme == .dark ? Theme.coal
-                    : Color(red: 0.975, green: 0.96, blue: 0.94), opacity: 0.88)
-            }
-        }
-        .clipShape(.rect(cornerRadius: Theme.panelRadius))
+        // Solid: with a bright desktop showing through, Ember text on Coal would drop under 4.5:1.
+        .background(inMainWindow ? .clear : colors.ground)
+        .clipShape(.rect(cornerRadius: inMainWindow ? 0 : Theme.panelRadius))
         .overlay {
             if !inMainWindow {
-                RoundedRectangle(cornerRadius: Theme.panelRadius).strokeBorder(.primary.opacity(0.13))
+                RoundedRectangle(cornerRadius: Theme.panelRadius).strokeBorder(colors.line, lineWidth: Theme.hairline)
             }
         }
     }
@@ -50,44 +51,47 @@ struct MenuBarView: View {
             EmberMark(lit: model.isActive).frame(width: 20, height: 20)
             Text("Ember").font(.system(size: 14, weight: .bold)).tracking(-0.2)
             Spacer()
-            Toggle("Ember", isOn: $model.enabled)
-                .toggleStyle(.switch)
-                .labelsHidden()
-                .controlSize(.small)
-                .tint(Theme.ember)
+            PanelMasterSwitch(
+                isOn: $model.enabled,
+                colors: colors,
+                isDark: inMainWindow || colorScheme == .dark
+            )
+            .disabled(model.needsOnboarding || model.licenseLocked)
         }
         .frame(minHeight: 24)
     }
 
     private func light(at date: Date?) -> some View {
         let nowMinute = Schedule.minutes(in: clockOverride ?? date ?? Date(), calendar: .current)
-        // The clock moves the knob and the time; phase and kelvin are what the display shows now.
+        // The clock moves the knob and the time; the rest is what the display shows now.
         let current = model.state
         let shown = model.preview ?? current
         let minute = model.preview.map { preview in
             model.previewMinute ?? Double(preview.plan.wake.minutes) + preview.dayProgress * preview.plan.awakeMinutes
         } ?? nowMinute
+        let cue = PanelCue(model, inMainWindow: inMainWindow)
         return VStack(spacing: 8) {
             ZStack {
                 DayDial(
                     plan: current.plan, strength: model.strength, minute: minute, phase: shown.phase,
-                    active: model.isActive, previewing: model.preview != nil,
-                    diameter: inMainWindow ? 220 : 170,
+                    active: model.isActive, lockReason: cue.lockReason, previewing: model.preview != nil,
+                    diameter: inMainWindow ? 204 : 170,
                     onScrub: { scrub(to: $0) }, onEnd: { model.endScrub() }
                 )
-                .disabled(!model.isActive)
                 // A sibling, so VoiceOver reads it apart from the dial's slider.
-                readout(minute: minute, shown: shown)
+                readout(cue, minute: minute)
                     .allowsHitTesting(false)
             }
             HStack(spacing: 6) {
-                Text(detail(for: shown, minute: minute))
-                    .foregroundStyle(.secondary)
+                Text(cue.detail)
+                    .foregroundStyle(colors.quiet)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .truncationMode(.middle)
                 if model.preview != nil {
-                    Button("Return to Now") { model.endScrub() }
-                        .buttonStyle(.link)
+                    inlineButton("Return to now") { model.endScrub() }
+                } else if cue.isNudged {
+                    inlineButton("Reset") { model.resetManualOverride() }
+                        .accessibilityLabel("Reset fine-tuning")
                 }
             }
             .font(.system(size: 12))
@@ -95,35 +99,41 @@ struct MenuBarView: View {
         }
     }
 
+    private func inlineButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).underline().contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+    }
+
     private func scrub(to minute: Double) {
         model.scrub(to: DialGeometry.progress(minute: minute, plan: model.state.plan), minute: minute)
     }
 
-    private func readout(minute: Double, shown: LightState) -> some View {
+    private func readout(_ cue: PanelCue, minute: Double) -> some View {
         VStack(spacing: 2) {
             Text(ClockTime.from(fractionalMinutes: minute).label)
                 .font(.system(size: 26, weight: .semibold))
                 .tracking(-0.8)
                 .monospacedDigit()
-            Text(headline(phase: shown.phase).uppercased())
+            Text(cue.headline.uppercased())
                 .font(.system(size: 11, weight: .heavy))
                 .tracking(0.6)
-                // Ember only on Coal, where it clears 4.5:1; the light panel keeps the ink.
-                .foregroundStyle(colorScheme == .dark && model.isActive && (shown.phase == .evening || shown.phase == .night)
-                    ? Theme.ember : .primary)
-                .accessibilityLabel(headline(phase: shown.phase))
+                .foregroundStyle(cue.isWarm ? colors.accent : colors.ink)
+                .accessibilityLabel(cue.headline)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.top, 2)
-            Text("\(Int(shown.kelvin.rounded()).formatted()) K")
-                .font(.system(size: 11))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("\(Int(shown.kelvin.rounded())) kelvin")
-                .opacity(model.isActive ? 1 : 0)
-                .accessibilityHidden(!model.isActive)
+            if model.isActive {
+                Text(cue.light)
+                    .font(.system(size: 11))
+                    .monospacedDigit()
+                    .foregroundStyle(colors.quiet)
+                    .accessibilityLabel(cue.light.replacingOccurrences(of: " K", with: " kelvin"))
+            }
         }
         .lineLimit(1)
-        .minimumScaleFactor(0.8)
+        .minimumScaleFactor(0.92)
         .frame(maxWidth: 120)
         .accessibilityElement(children: .combine)
     }
@@ -131,10 +141,12 @@ struct MenuBarView: View {
     private var actions: some View {
         Group {
             if model.needsOnboarding {
-                Button { model.showSetup?() } label: { wide("Finish Setup") }
+                Button { model.showSetup?() } label: { wide("Finish setup") }
             } else if model.licenseLocked {
                 Button { model.showLicense?() } label: { wide("Activate…") }
-            } else if model.enabled, model.nightUntil != nil, !model.isPaused {
+            } else if !model.enabled {
+                Button { model.enabled = true } label: { wide("Turn on") }
+            } else if model.nightUntil != nil, !model.isPaused {
                 Button { model.endNightNow() } label: { wide("End night light") }
             } else if model.isTimedPause {
                 Button { model.resume() } label: { wide("Resume") }
@@ -145,7 +157,6 @@ struct MenuBarView: View {
                         .keyboardShortcut("p", modifiers: .command)
                     Button { model.pauseUntilMorning() } label: { wide("Until morning") }
                 }
-                .disabled(!model.enabled)
             }
         }
         .buttonStyle(.bordered)
@@ -166,7 +177,7 @@ struct MenuBarView: View {
             Spacer()
             Button("Settings", systemImage: "gearshape") { model.showPreferences?() }
                 .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
                 .help("Settings")
                 .keyboardShortcut(",", modifiers: .command)
             Menu {
@@ -181,7 +192,7 @@ struct MenuBarView: View {
                 }
                 .disabled(!model.isActive)
                 if model.manualKelvinOffset != 0 || model.manualDimOffset != 0 {
-                    Button("Reset Manual Offset") { model.resetManualOverride() }
+                    Button("Reset Fine-Tuning") { model.resetManualOverride() }
                 }
                 Divider()
                 Button("Quit Ember") { model.quit() }.keyboardShortcut("q", modifiers: .command)
@@ -194,86 +205,227 @@ struct MenuBarView: View {
             .fixedSize()
         }
         .font(.system(size: 12, weight: .medium))
-        .foregroundStyle(.secondary)
+        .foregroundStyle(colors.quiet)
         .frame(minHeight: 20)
     }
+}
 
-    private func headline(phase: Phase) -> String {
+/// Tactile master switch with WCAG 1.4.11 graphical contrast (>= 3.5:1 ON on both Coal and warm paper).
+private struct PanelMasterSwitch: View {
+    @Binding var isOn: Bool
+    var colors: PanelColors
+    var isDark: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+
+    private let pill = Capsule(style: .circular)
+
+    var body: some View {
+        Button {
+            isOn.toggle()
+        } label: {
+            let offTrack = isDark ? Theme.coal : colors.quiet
+            let offBorder = isDark ? Theme.ash2.opacity(0.75) : colors.quiet
+            pill
+                .fill(isOn ? Theme.ember : offTrack)
+                .overlay(pill.strokeBorder(isOn ? Theme.ember : offBorder, lineWidth: Theme.hairline))
+                .overlay(alignment: isOn ? .trailing : .leading) {
+                    Circle()
+                        .fill(Theme.ashInk)
+                        .padding(3)
+                }
+                .frame(width: 32, height: 18)
+                .opacity(isEnabled ? 1 : 0.4)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isOn)
+                .frame(minWidth: 32, minHeight: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(ControlBareStyle())
+        .accessibilityRepresentation {
+            Toggle("Ember", isOn: $isOn)
+                .toggleStyle(.switch)
+                .labelsHidden()
+        }
+    }
+}
+
+/// Coal and Ash in the dark, warm paper in the light. Text clears 4.5:1 on both.
+struct PanelColors {
+    var ground: Color
+    var ink: Color
+    var quiet: Color
+    var line: Color
+    var chosen: Color
+    var accent: Color
+
+    static let dark = PanelColors(
+        ground: Theme.coal, ink: Theme.ashInk, quiet: Theme.ash2, line: Theme.steel, chosen: Theme.graphite, accent: Theme.ember
+    )
+    /// `quiet` is Coal 2 of the palette. Ember is 3.6:1 on paper, so the accent is ink.
+    static let light = PanelColors(
+        ground: Color(red: 0.975, green: 0.96, blue: 0.94), ink: Theme.coal, quiet: Color(red: 94 / 255, green: 82 / 255, blue: 73 / 255),
+        line: Theme.coal.opacity(0.16), chosen: Theme.coal.opacity(0.09), accent: Theme.coal
+    )
+}
+
+/// What the panel says about the light: a word in the dial, its color under it and one line below.
+@MainActor
+struct PanelCue: Equatable {
+    var headline: String
+    var detail: String
+    /// What the main display is asked for, or true color while a color app is in front.
+    var light: String
+    /// The headline is for a tint, so it gets the accent.
+    var isWarm = false
+    /// `detail` is about the user's own nudges, which can be reset.
+    var isNudged = false
+    /// Why the dial can't preview. `AppModel.scrub` does nothing in these cases.
+    var lockReason: String?
+
+    /// The main window shows nudges on a card of their own.
+    init(_ model: AppModel, inMainWindow: Bool = false) {
+        let state = model.preview ?? model.state
+        let hasTint = !DisplayEngine.isNeutral(DisplayEngine.Target(state))
+        let isLate = state.phase == .evening || state.phase == .night
+        let main = model.displayManager.displays.first
+        let target = Self.target(model, for: main, scheduled: DisplayEngine.Target(
+            state, darkroomMix: model.darkroomEnabled && hasTint ? 1 : 0
+        ))
+        light = ControlFormat.light(target)
+        lockReason = Self.lockReason(model)
+
+        let scheduled = model.darkroomEnabled && hasTint ? "Darkroom" : state.phase.title
+        let off = "Original display color"
         if model.needsOnboarding {
-            return "Set up Ember"
+            (headline, detail) = ("Set up Ember", off)
+        } else if model.licenseLocked {
+            (headline, detail) = ("Not activated", off)
+        } else if !model.enabled {
+            (headline, detail) = ("Off", off)
+        } else if model.isTimedPause {
+            let until = model.pausedUntil.map { "Resumes at \($0.formatted(date: .omitted, time: .shortened))" }
+            (headline, detail) = ("Paused", until ?? off)
+        } else if model.peekingTrueColor {
+            let key = EmberHotkeyAction.peekTrueColor.shortcutLabel
+            (headline, detail) = (model.isLoupeActive ? "Loupe" : "True color", "Release \(key) to return")
+        } else if let name = model.colorAppName {
+            headline = "True color"
+            if isLate, hasTint, !model.veiledDisplayIDs.isEmpty {
+                detail = "\(name) only, the rest stays warm"
+            } else if isLate, hasTint, model.isActive, model.displayManager.displays.contains(where: {
+                !$0.override.pinnedTrueColor && !model.bypassedDisplayIDs.contains($0.id)
+            }) {
+                detail = "Other displays stay warm"
+            } else {
+                detail = "While \(name) is in front"
+            }
+        } else if hasTint, let main, main.override.pinnedTrueColor {
+            let pinned = "\(main.name) is pinned to true color"
+            (headline, detail) = (scheduled, model.preview == nil ? Self.notice(model) ?? pinned : pinned)
+        } else {
+            isWarm = isLate && !DisplayEngine.isNeutral(target)
+            if model.preview != nil {
+                (headline, detail) = (scheduled, "Preview")
+            } else if model.darkroomEnabled, target.darkroomMix >= 0.5 {
+                isWarm = true
+                (headline, detail) = ("Darkroom", Self.notice(model) ?? Self.upcoming(model))
+            } else {
+                switch model.activeContextOverride {
+                case .cameraSafe:
+                    (headline, detail) = ("Camera-safe", "While your camera is on")
+                case let .cinema(app):
+                    (headline, detail) = ("Cinema", "While \(app) fills the screen")
+                case let .app(profile):
+                    (headline, detail) = (profile.look.isCustom ? "App profile" : profile.title, "While \(profile.appName) is in front")
+                case .none:
+                    headline = state.phase.title
+                    if let notice = Self.notice(model) {
+                        detail = notice
+                    } else if !inMainWindow, let nudge = ControlFormat.nudge(
+                        kelvin: model.manualKelvinOffset, dim: model.manualDimOffset, on: state
+                    ) {
+                        detail = nudge
+                        isNudged = true
+                    } else {
+                        detail = model.darkroomEnabled
+                            ? "Darkroom starts at \(state.plan.eveningStart.label)" : Self.upcoming(model)
+                    }
+                }
+            }
         }
-        if model.licenseLocked {
-            return "Not activated"
-        }
-        if !model.enabled {
-            return "Off"
-        }
-        if model.isTimedPause {
-            return "Paused"
-        }
-        if model.peekingTrueColor {
-            return "True color"
-        }
-        if model.darkroomEnabled {
-            return "Darkroom"
-        }
-        if model.activeContextOverride == .cameraSafe {
-            return "Camera-safe"
-        }
-        if case .cinema = model.activeContextOverride {
-            return "Cinema"
-        }
-        if model.colorAppName != nil {
-            return "True color"
-        }
-        return phase.title
     }
 
-    private func detail(for shown: LightState, minute: Double) -> String {
-        if model.preview != nil {
-            return "Preview · \(ClockTime.from(fractionalMinutes: minute).label)"
+    /// `scheduled` is for when nothing else has a say: before the first plan.
+    private static func target(
+        _ model: AppModel, for main: ManagedDisplay?, scheduled: DisplayEngine.Target
+    ) -> DisplayEngine.Target {
+        if model.colorAppName != nil || model.peekingTrueColor {
+            return .neutral
         }
-        if model.needsOnboarding || model.licenseLocked || !model.enabled {
-            return "Original display color"
+        guard let main else { return scheduled }
+        if model.preview != nil {
+            // As `AppModel.showPreview` does.
+            return model.displayManager.effectiveTarget(
+                for: main.id, baseTarget: scheduled, colorBypassDisplayIDs: [], perDisplayBypass: false, colorAppActive: false
+            )
+        }
+        return model.lastDisplayPlans[main.id]?.target ?? scheduled
+    }
+
+    private static func lockReason(_ model: AppModel) -> String? {
+        if let name = model.colorAppName {
+            return "No preview while \(name) is in front"
         }
         if model.peekingTrueColor {
-            return "Release hotkey to return"
+            return "No preview while true color is held"
         }
-        if let until = model.pausedUntil, model.isTimedPause {
-            return "Resumes at \(until.formatted(date: .omitted, time: .shortened))"
+        if model.needsOnboarding {
+            return "Finish setup to preview"
         }
-        if let name = model.colorAppName {
-            return "While \(name) is in front"
+        if model.licenseLocked {
+            return "Activate Ember to preview"
         }
-        if model.darkroomEnabled {
-            return "Pure red · zero green/blue"
+        if !model.enabled {
+            return "Turn Ember on to preview"
         }
-        if let contextLabel = model.activeContextOverride.label {
-            return contextLabel
-        }
+        return model.isActive ? nil : "Resume to preview"
+    }
+
+    /// What has no other place in the app.
+    private static func notice(_ model: AppModel) -> String? {
         if let until = model.nightUntil {
             return "Night light until \(until.formatted(date: .omitted, time: .shortened))"
         }
         if let remaining = model.windDownMinutesRemaining {
             return "Last \(remaining)m before bed"
         }
-        let plan = shown.plan
-        if plan.tooShort {
-            return "Check your wake and bed times"
+        return model.state.plan.tooShort ? "Check your wake and bed times" : nil
+    }
+
+    private static func upcoming(_ model: AppModel) -> String {
+        let plan = model.state.plan
+        let time: ClockTime
+        switch model.state.phase {
+        case .morning: time = plan.morningEnd
+        case .day: time = plan.eveningStart
+        case .evening: time = plan.bed
+        case .night: time = plan.wake
         }
-        let nextTime: ClockTime
-        switch shown.phase {
-        case .morning: nextTime = plan.morningEnd
-        case .day: nextTime = plan.eveningStart
-        case .evening: nextTime = plan.bed
-        case .night: nextTime = plan.wake
+        return "\(model.state.nextPhase.title) at \(time.label)"
+    }
+}
+
+private extension OpticalAppProfile.Look {
+    var isCustom: Bool {
+        if case .custom = self {
+            return true
         }
-        return "\(shown.nextPhase.title) at \(nextTime.label)"
+        return false
     }
 }
 
 extension EnvironmentValues {
-    /// True while the menu bar panel is on screen. The main window leaves it off.
+    /// True while the panel or the main window shows the light.
     @Entry var panelClockRunning = false
 }
 
@@ -320,6 +472,8 @@ struct MinuteSchedule: TimelineSchedule {
 /// native segmented control.
 private struct StrengthChoices: View {
     @Binding var selection: NightStrength
+    var colors: PanelColors
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         HStack(spacing: 4) {
@@ -328,22 +482,29 @@ private struct StrengthChoices: View {
                 Button { selection = option } label: {
                     HStack(spacing: 6) {
                         MoonGlyph(terminator: option.moon).frame(width: 14, height: 14)
+                            .opacity(isEnabled ? 1 : 0.4)
                         Text(option.label)
                     }
                     .frame(maxWidth: .infinity, minHeight: 28)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(selected ? 0.09 : 0)))
+                    .background(RoundedRectangle(cornerRadius: 8).fill(selected ? colors.chosen : .clear))
+                    // The fill alone is 1.2:1 on the panel.
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? colors.quiet : .clear, lineWidth: Theme.hairline)
+                    )
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(selected ? .primary : .secondary)
+                .buttonStyle(ControlBareStyle())
+                .foregroundStyle(selected && isEnabled ? colors.ink : colors.quiet)
             }
         }
         .font(.system(size: 12, weight: .medium))
         .accessibilityRepresentation {
-            Picker("Night strength", selection: $selection) {
+            // A visible label takes a column of its own and moves every choice off the one it stands for.
+            Picker("Night light", selection: $selection) {
                 ForEach(NightStrength.allCases, id: \.self) { Text($0.label).tag($0) }
             }
             .pickerStyle(.segmented)
+            .labelsHidden()
         }
     }
 }

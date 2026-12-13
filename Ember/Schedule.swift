@@ -29,7 +29,7 @@ struct ClockTime: Equatable, Sendable {
     }
 }
 
-enum Phase: String, Equatable, Sendable, CaseIterable {
+enum Phase: String, Codable, Equatable, Sendable, CaseIterable {
     case morning
     case day
     case evening
@@ -167,18 +167,25 @@ enum Schedule {
         if let transition = calendar.timeZone.nextDaylightSavingTimeTransition(after: now) {
             deadline = min(deadline, transition)
         }
+        // `AppModel` keeps a timer due within 0.1 s of the new deadline, even the one that is firing, and then there is none
+        // left. So nothing here comes sooner than this.
+        let soonest = now.addingTimeInterval(0.15)
         if plan.tooShort {
-            return deadline
+            return max(soonest, deadline)
         }
         let seconds: TimeInterval
         if elapsed < plan.settleEndMinutes || (elapsed >= plan.eveningStartMinutes && elapsed < plan.awakeMinutes) {
-            seconds = 4
+            // Land on bedtime instead of up to 4 seconds past it, so a tick always falls in the 5-second window of
+            // `WindDownCue.isBedtimeBreathWindow`, late timer included.
+            let untilBed = (plan.awakeMinutes - elapsed) * 60
+            let isBedNext = elapsed >= plan.eveningStartMinutes && untilBed > 0.01 && untilBed < 4
+            seconds = isBedNext ? untilBed : 4
         } else if elapsed < plan.eveningStartMinutes {
             seconds = (plan.eveningStartMinutes - elapsed) * 60
         } else {
             seconds = (1440 - elapsed) * 60
         }
-        return min(deadline, now.addingTimeInterval(max(0.01, seconds)))
+        return max(soonest, min(deadline, now.addingTimeInterval(seconds)))
     }
 
     static func nextWake(after now: Date, wake: ClockTime, calendar: Calendar = .current) -> Date? {
@@ -322,8 +329,10 @@ enum Schedule {
         )
     }
 
+    private static let clockComponents: Set<Calendar.Component> = [.hour, .minute, .second, .nanosecond]
+
     static func minutes(in date: Date, calendar: Calendar) -> Double {
-        let c = calendar.dateComponents([.hour, .minute, .second, .nanosecond], from: date)
+        let c = calendar.dateComponents(clockComponents, from: date)
         return Double((c.hour ?? 0) * 60 + (c.minute ?? 0))
             + Double(c.second ?? 0) / 60
             + Double(c.nanosecond ?? 0) / 60_000_000_000

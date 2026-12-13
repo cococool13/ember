@@ -16,10 +16,21 @@ struct ManagedDisplay: Identifiable, Equatable, Sendable {
     let name: String
     let isBuiltIn: Bool
     let profileName: String
-    let supportsHardwareBrightness: Bool
+    var supportsHardwareBrightness: Bool
     let primaries: DisplayPrimaries
     var override: DisplayProfileOverride
     var isColorAppBypassed: Bool
+    var frame: CGRect = .zero
+
+    /// The display as `DisplayEngine` knows it, without what the user or Ember set on it. Nor with its brightness control: that is gone
+    /// for a moment after every wake, and doesn't make it another display.
+    var panel: ManagedDisplay {
+        var panel = self
+        panel.override = DisplayProfileOverride()
+        panel.isColorAppBypassed = false
+        panel.supportsHardwareBrightness = false
+        return panel
+    }
 }
 
 @MainActor
@@ -63,7 +74,7 @@ final class DisplayManager: ObservableObject {
             guard let displayID = screen.deviceDescription[screenNumberKey] as? CGDirectDisplayID else {
                 return nil
             }
-            let uuid = Self.displayUUID(for: displayID)
+            let uuid = Self.persistentUUID(of: displayID) ?? "display-\(displayID)"
             let isBuiltIn = CGDisplayIsBuiltin(displayID) != 0
             let profileName = Self.displayProfileName(for: displayID, isBuiltIn: isBuiltIn)
             let primaries = DisplayPrimaries.fromDisplay(displayID)
@@ -79,11 +90,29 @@ final class DisplayManager: ObservableObject {
                 supportsHardwareBrightness: supportsHW,
                 primaries: primaries,
                 override: savedOverride,
-                isColorAppBypassed: existingBypass[displayID] ?? false
+                isColorAppBypassed: existingBypass[displayID] ?? false,
+                frame: screen.frame
             )
         }
         if displays != next {
             displays = next
+        }
+    }
+
+    /// Updates `ManagedDisplay.isColorAppBypassed` for every tracked display, avoiding
+    /// redundant `@Published` emissions when the bypass set has not changed.
+    func updateBypassState(bypassedIDs: Set<CGDirectDisplayID>) {
+        var changed = false
+        var updated = displays
+        for index in updated.indices {
+            let shouldBypass = bypassedIDs.contains(updated[index].id)
+            if updated[index].isColorAppBypassed != shouldBypass {
+                updated[index].isColorAppBypassed = shouldBypass
+                changed = true
+            }
+        }
+        if changed {
+            displays = updated
         }
     }
 
@@ -109,22 +138,21 @@ final class DisplayManager: ObservableObject {
         }
     }
 
-    /// Finds the largest visible normal-layer window belonging to `app` and returns
-    /// the display with the greatest intersection area with that window's bounds.
-    func displayIDForFrontmostApp(_ app: NSRunningApplication?) -> CGDirectDisplayID? {
-        guard let app else { return nil }
+    /// Scans all visible normal-layer (layer-0) windows belonging to `app` and returns
+    /// every active display intersected by at least one of those windows.
+    /// Prevents multi-window color apps from leaving secondary windows tinted.
+    func displayIDsForApp(_ app: NSRunningApplication?) -> Set<CGDirectDisplayID> {
+        guard let app else { return [] }
         let targetPID = app.processIdentifier
 
         guard let infoList = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
         ) as? [[String: Any]] else {
-            return nil
+            return []
         }
 
-        var largestBounds: CGRect?
-        var largestArea: CGFloat = 0
-
+        var windowRects: [CGRect] = []
         for info in infoList {
             guard
                 let ownerPID = info[kCGWindowOwnerPID as String] as? Int32,
@@ -144,16 +172,45 @@ final class DisplayManager: ObservableObject {
             else {
                 continue
             }
-
-            let area = rect.width * rect.height
-            if area > largestArea {
-                largestArea = area
-                largestBounds = rect
-            }
+            windowRects.append(rect)
         }
 
-        guard let windowRect = largestBounds else { return nil }
-        return Self.displayID(mostIntersecting: windowRect)
+        guard !windowRects.isEmpty else { return [] }
+        let activeDisplayBounds = Self.activeDisplayBounds()
+        return Self.intersectingDisplayIDs(windowRects: windowRects, displayBounds: activeDisplayBounds)
+    }
+
+    /// Pure geometry helper mapping a set of Quartz window rectangles onto every display
+    /// whose bounds share a positive-area intersection with at least one window.
+    nonisolated static func intersectingDisplayIDs(
+        windowRects: [CGRect],
+        displayBounds: [(id: CGDirectDisplayID, bounds: CGRect)]
+    ) -> Set<CGDirectDisplayID> {
+        var matched: Set<CGDirectDisplayID> = []
+        for rect in windowRects {
+            let windowArea = rect.width * rect.height
+            guard windowArea > 0 else { continue }
+            var addedForWindow = false
+            var bestDisplayID: CGDirectDisplayID?
+            var bestArea: CGFloat = 0
+            for display in displayBounds {
+                let overlap = rect.intersection(display.bounds)
+                guard !overlap.isNull, overlap.width > 0, overlap.height > 0 else { continue }
+                let area = overlap.width * overlap.height
+                if area > bestArea {
+                    bestArea = area
+                    bestDisplayID = display.id
+                }
+                if area >= windowArea * 0.25 {
+                    matched.insert(display.id)
+                    addedForWindow = true
+                }
+            }
+            if !addedForWindow, let bestDisplayID {
+                matched.insert(bestDisplayID)
+            }
+        }
+        return matched
     }
 
     /// Computes the effective display target for `displayID`, applying pin-to-true-color,
@@ -165,6 +222,23 @@ final class DisplayManager: ObservableObject {
         perDisplayBypass: Bool,
         colorAppActive: Bool
     ) -> DisplayEngine.Target {
+        effectiveTarget(
+            for: displayID,
+            baseTarget: baseTarget,
+            colorBypassDisplayIDs: colorBypassDisplayID.map { [$0] } ?? [],
+            perDisplayBypass: perDisplayBypass,
+            colorAppActive: colorAppActive
+        )
+    }
+
+    /// Multi-window overload accepting all displays intersected by a color-critical app.
+    func effectiveTarget(
+        for displayID: CGDirectDisplayID,
+        baseTarget: DisplayEngine.Target,
+        colorBypassDisplayIDs: Set<CGDirectDisplayID>,
+        perDisplayBypass: Bool,
+        colorAppActive: Bool
+    ) -> DisplayEngine.Target {
         let override = displays.first(where: { $0.id == displayID })?.override ?? DisplayProfileOverride()
 
         if override.pinnedTrueColor {
@@ -172,7 +246,7 @@ final class DisplayManager: ObservableObject {
         }
 
         if colorAppActive {
-            if !perDisplayBypass || colorBypassDisplayID == nil || colorBypassDisplayID == displayID {
+            if !perDisplayBypass || colorBypassDisplayIDs.isEmpty || colorBypassDisplayIDs.contains(displayID) {
                 return .neutral
             }
         }
@@ -189,7 +263,11 @@ final class DisplayManager: ObservableObject {
             Self.validDimRange.upperBound,
             max(Self.validDimRange.lowerBound, baseTarget.dim + override.dimOffset)
         )
-        return DisplayEngine.Target(kelvin: adjustedKelvin, dim: adjustedDim)
+        return DisplayEngine.Target(
+            kelvin: adjustedKelvin,
+            dim: adjustedDim,
+            darkroomMix: baseTarget.darkroomMix
+        )
     }
 
     private func updateOverride(for uuid: String, mutate: (inout DisplayProfileOverride) -> Void) {
@@ -217,13 +295,10 @@ final class DisplayManager: ObservableObject {
         return decoded
     }
 
-    private static func displayUUID(for displayID: CGDirectDisplayID) -> String {
-        if let cfUUID = CGDisplayCreateUUIDFromDisplayID(displayID)?.takeRetainedValue(),
-           let string = CFUUIDCreateString(kCFAllocatorDefault, cfUUID) as String?
-        {
-            return string
-        }
-        return "display-\(displayID)"
+    /// The same for a monitor whatever slot or port it is on. A display ID goes to another monitor when one is unplugged.
+    nonisolated static func persistentUUID(of displayID: CGDirectDisplayID) -> String? {
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(displayID)?.takeRetainedValue() else { return nil }
+        return CFUUIDCreateString(kCFAllocatorDefault, uuid) as String?
     }
 
     private static func displayProfileName(for displayID: CGDirectDisplayID, isBuiltIn: Bool) -> String {
@@ -236,26 +311,14 @@ final class DisplayManager: ObservableObject {
         return isBuiltIn ? "Display P3" : "sRGB"
     }
 
-    private static func displayID(mostIntersecting windowRect: CGRect) -> CGDirectDisplayID? {
+    private static func activeDisplayBounds() -> [(id: CGDirectDisplayID, bounds: CGRect)] {
         var count: UInt32 = 0
-        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return nil }
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
         var activeDisplays = [CGDirectDisplayID](repeating: 0, count: Int(count))
-        guard CGGetActiveDisplayList(count, &activeDisplays, &count) == .success else { return nil }
-
-        var bestDisplay: CGDirectDisplayID?
-        var bestArea: CGFloat = 0
-
-        for index in 0 ..< Int(count) {
+        guard CGGetActiveDisplayList(count, &activeDisplays, &count) == .success else { return [] }
+        return (0 ..< Int(count)).map { index in
             let id = activeDisplays[index]
-            let displayBounds = CGDisplayBounds(id)
-            let overlap = windowRect.intersection(displayBounds)
-            guard !overlap.isNull, overlap.width > 0, overlap.height > 0 else { continue }
-            let area = overlap.width * overlap.height
-            if area > bestArea {
-                bestArea = area
-                bestDisplay = id
-            }
+            return (id: id, bounds: CGDisplayBounds(id))
         }
-        return bestDisplay
     }
 }

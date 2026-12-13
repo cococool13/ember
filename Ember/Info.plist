@@ -19,6 +19,18 @@
 	<string>https://ember.cohencool.workers.dev/appcast.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>YcEA/W80CSdClRzQAxfGYNdDXhVh+G1E9IN+HpouTU8=</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Ember looks for Hue and WLED lights on your network and sets the ones you add to match your screen.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_hue._tcp</string>
+		<string>_wled._tcp</string>
+	</array>
 	<key>PostHogHost</key>
 	<string>$(POSTHOG_HOST)</string>
 	<key>PostHogProjectToken</key>

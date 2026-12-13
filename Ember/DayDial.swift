@@ -12,6 +12,8 @@ struct DayDial: View {
     var minute: Double
     var phase: Phase
     var active: Bool
+    /// Why a drag would do nothing, such as a color app in front. The dial fades, stops taking input and says so.
+    var lockReason: String?
     var previewing: Bool
     var diameter: CGFloat
     var onScrub: (Double) -> Void
@@ -35,6 +37,7 @@ struct DayDial: View {
                     .position(x: radius + track * CGFloat(sin(angle)), y: radius - track * CGFloat(cos(angle)))
             }
         }
+        .opacity(active && lockReason != nil ? 0.4 : 1)
         .frame(width: diameter, height: diameter)
         .contentShape(Circle())
         .focusable()
@@ -54,7 +57,6 @@ struct DayDial: View {
                 }
                 .onEnded { _ in onEnd() }
         )
-        .help("Drag to preview the light at a different time")
         // A real slider for VoiceOver, so the dial is announced as adjustable.
         .accessibilityRepresentation {
             Slider(value: Binding(get: { DialGeometry.quarter(below: minute) }, set: { onScrub($0) }),
@@ -63,7 +65,7 @@ struct DayDial: View {
                 Text("24-hour dial")
             }
             .accessibilityValue(ClockTime.from(fractionalMinutes: minute).label)
-            .accessibilityHint("Adjust to preview the display color at another time. Use the Return to now action to go back.")
+            .accessibilityHint(lockReason ?? "Adjust to preview the display color at another time. Use the Return to now action to go back.")
             .accessibilityAction(named: "Return to now") { onEnd() }
             // Same quarter-hour steps as the arrow keys, from the time VoiceOver reads out.
             .accessibilityAdjustableAction { direction in
@@ -74,6 +76,8 @@ struct DayDial: View {
                 }
             }
         }
+        .disabled(lockReason != nil)
+        .help(lockReason ?? "Drag to preview the light at a different time")
     }
 
     /// Arrows move to the next quarter hour in that direction: 7:08 goes to 7:15 or 7:00.
@@ -121,11 +125,10 @@ private struct DialRing: View, Equatable {
         ZStack {
             Circle()
                 .strokeBorder(
-                    AngularGradient(stops: RingCache.stops(plan: plan, strength: strength), center: .center,
+                    AngularGradient(stops: RingCache.stops(plan: plan, strength: strength, active: active), center: .center,
                                     startAngle: .degrees(90), endAngle: .degrees(450)),
                     lineWidth: width
                 )
-                .grayscale(active ? 0 : 1)
                 .opacity(active ? 1 : 0.4)
             // Hairlines keep the daylight white visible on a light surface.
             Circle().strokeBorder(.primary.opacity(0.22), lineWidth: 1)
@@ -221,11 +224,11 @@ struct MoonGlyph: View {
 @MainActor
 enum RingCache {
     static let steps = 96
-    private static var key: (DayPlan, NightStrength)?
+    private static var key: (DayPlan, NightStrength, Bool)?
     private static var cached: [Gradient.Stop] = []
 
-    static func stops(plan: DayPlan, strength: NightStrength) -> [Gradient.Stop] {
-        if let key, key.0 == plan, key.1 == strength, !cached.isEmpty {
+    static func stops(plan: DayPlan, strength: NightStrength, active: Bool = true) -> [Gradient.Stop] {
+        if let key, key.0 == plan, key.1 == strength, key.2 == active, !cached.isEmpty {
             return cached
         }
         // Stop 0 is midnight, at the bottom of the ring.
@@ -233,16 +236,24 @@ enum RingCache {
             let fraction = Double(step) / Double(steps)
             let state = Schedule.state(elapsed: Schedule.minutesBetween(Double(plan.wake.minutes), fraction * 1440),
                                        plan: plan, strength: strength)
-            return Gradient.Stop(color: white(kelvin: state.kelvin, dim: state.dim), location: fraction)
+            return Gradient.Stop(color: white(kelvin: state.kelvin, dim: state.dim, active: active), location: fraction)
         }
-        key = (plan, strength)
+        key = (plan, strength, active)
         return cached
     }
 
     /// The display's white under the same gains Ember writes to the gamma table.
-    static func white(kelvin: Double, dim: Double) -> Color {
+    /// Inactive rings compute true Rec. 709 monochrome stops directly so `AngularGradient` never leaks warm amber.
+    static func white(kelvin: Double, dim: Double, active: Bool = true) -> Color {
         let gains = Temperature.gains(kelvin: kelvin)
         let cut = DisplayEngine.melanopicBlueCut(kelvin: kelvin)
-        return Color(.sRGB, red: gains.r * dim, green: gains.g * dim, blue: gains.b * cut * dim)
+        let r = gains.r * dim
+        let g = gains.g * dim
+        let b = gains.b * cut * dim
+        if !active {
+            let gray = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            return Color(.sRGB, red: gray, green: gray, blue: gray)
+        }
+        return Color(.sRGB, red: r, green: g, blue: b)
     }
 }

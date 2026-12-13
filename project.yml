@@ -33,6 +33,9 @@ targets:
     platform: macOS
     sources:
       - Ember
+      # "Install CLI…" links to this copy inside the app.
+      - path: scripts/ember-cli
+        buildPhase: resources
     dependencies:
       - package: LicenseKit
       - package: PostHog

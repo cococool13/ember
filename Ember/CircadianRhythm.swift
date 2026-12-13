@@ -86,8 +86,9 @@ struct TravelShiftPlan: Codable, Equatable, Sendable {
     }
 
     private func daysElapsed(on date: Date, calendar: Calendar) -> Int {
-        let startDay = calendar.startOfDay(for: startDate)
-        let currentDay = calendar.startOfDay(for: date)
+        // Noon to noon: a day without a midnight starts at 01:00 and would count one short.
+        let startDay = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: startDate) ?? startDate
+        let currentDay = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: date) ?? date
         return max(0, calendar.dateComponents([.day], from: startDay, to: currentDay).day ?? 0)
     }
 }
@@ -111,6 +112,36 @@ enum WindDownCue {
     }
 }
 
+/// Three slow candle breaths at bedtime, each shallower than the last. Multiplies brightness only.
+struct CandleBreathWave: Equatable, Sendable {
+    static let bedtime = CandleBreathWave()
+
+    var cycleSeconds = 6.0
+    /// How far each breath dims, as a fraction of the light on screen.
+    var dips = [0.14, 0.11, 0.08]
+    /// Part of each cycle spent dimming. The return is slower than the dip.
+    var fallFraction = 0.42
+
+    var duration: TimeInterval {
+        cycleSeconds * Double(dips.count)
+    }
+
+    /// 1 outside the wave. Speed and acceleration are zero at the top and bottom of every breath.
+    func brightness(at time: TimeInterval) -> Double {
+        guard !dips.isEmpty, cycleSeconds > 0,
+              time.isFinite, time > 0, time < duration,
+              fallFraction > 0.01, fallFraction < 0.99
+        else { return 1 }
+        // `time` just under `duration` can divide to a whole `dips.count`.
+        let cycle = min(dips.count - 1, max(0, Int(time / cycleSeconds)))
+        let u = time / cycleSeconds - Double(cycle)
+        let depth = u < fallFraction
+            ? Schedule.ease(u / fallFraction)
+            : 1 - Schedule.ease((u - fallFraction) / (1 - fallFraction))
+        return 1 - dips[cycle] * depth
+    }
+}
+
 @MainActor
 final class CircadianRhythm: ObservableObject {
     @Published var weekend: WeekendSchedule {
@@ -128,6 +159,8 @@ final class CircadianRhythm: ObservableObject {
     @Published private(set) var detectedTimezoneJumpHours: Double? = nil
 
     private let defaults: UserDefaults
+    /// The time zone the Mac was in at the last check, which is the one an offer is about.
+    private var checkedTimeZone = TimeZone.current
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -136,19 +169,45 @@ final class CircadianRhythm: ObservableObject {
         windDownCueEnabled = defaults.object(forKey: Keys.windDownCueEnabled) as? Bool ?? true
     }
 
-    func checkTimezoneJump(current: TimeZone = .current) {
-        let currentOffset = current.secondsFromGMT()
-        guard let savedOffset = defaults.object(forKey: Keys.homeTimezoneOffsetSeconds) as? Int else {
-            defaults.set(currentOffset, forKey: Keys.homeTimezoneOffsetSeconds)
+    func checkTimezoneJump(current: TimeZone = .current, now: Date = Date()) {
+        checkedTimeZone = current
+        guard let homeOffset = homeOffset(at: now) else {
+            rememberTimeZone(current, at: now)
             detectedTimezoneJumpHours = nil
             return
         }
-        let deltaHours = Double(currentOffset - savedOffset) / 3600.0
+        let rawDelta = Double(current.secondsFromGMT(for: now) - homeOffset) / 3600.0
+        let deltaHours = rawDelta >= 12 ? rawDelta - 24 : (rawDelta < -12 ? rawDelta + 24 : rawDelta)
         if abs(deltaHours) >= 2.0 {
             detectedTimezoneJumpHours = deltaHours
         } else {
             detectedTimezoneJumpHours = nil
+            if defaults.string(forKey: Keys.homeTimezoneIdentifier) == nil {
+                // Saved by an Ember that only knew the offset. No trip, so this is home.
+                rememberTimeZone(current, at: now)
+            }
         }
+    }
+
+    /// No thanks to the offer. This time zone counts as known from now on, so the offer doesn't come back with the next check. A
+    /// plan that is under way goes on.
+    func dismissTravelOffer() {
+        rememberTimeZone(checkedTimeZone, at: Date())
+        detectedTimezoneJumpHours = nil
+    }
+
+    /// What the home time zone's clock is at `now`, daylight saving included. The offset on the day it was saved is an hour off
+    /// half of the year, and so was every trip measured from it.
+    private func homeOffset(at now: Date) -> Int? {
+        if let identifier = defaults.string(forKey: Keys.homeTimezoneIdentifier), let home = TimeZone(identifier: identifier) {
+            return home.secondsFromGMT(for: now)
+        }
+        return defaults.object(forKey: Keys.homeTimezoneOffsetSeconds) as? Int
+    }
+
+    private func rememberTimeZone(_ timeZone: TimeZone, at now: Date) {
+        defaults.set(timeZone.secondsFromGMT(for: now), forKey: Keys.homeTimezoneOffsetSeconds)
+        defaults.set(timeZone.identifier, forKey: Keys.homeTimezoneIdentifier)
     }
 
     func startTravelShift(destination: String, offsetHours: Double, startDate: Date = Date()) {
@@ -158,7 +217,7 @@ final class CircadianRhythm: ObservableObject {
             startDate: startDate
         )
         detectedTimezoneJumpHours = nil
-        defaults.set(TimeZone.current.secondsFromGMT(), forKey: Keys.homeTimezoneOffsetSeconds)
+        rememberTimeZone(.current, at: Date())
     }
 
     func clearTravelShift() {
@@ -204,5 +263,6 @@ final class CircadianRhythm: ObservableObject {
         static let travelPlan = "ember.rhythm.travelPlan"
         static let windDownCueEnabled = "ember.rhythm.windDownCueEnabled"
         static let homeTimezoneOffsetSeconds = "ember.rhythm.homeTimezoneOffsetSeconds"
+        static let homeTimezoneIdentifier = "ember.rhythm.homeTimezoneIdentifier"
     }
 }
