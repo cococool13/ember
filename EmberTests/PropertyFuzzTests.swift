@@ -1859,6 +1859,42 @@ final class BacklightRestoreTests: XCTestCase {
             for (i, name) in names.enumerated() { XCTAssertEqual(desk.level(name), own[i], accuracy: 1e-9, "run \(run): \(name)") }
         }
     }
+
+    func testNightBrightnessKeyBeforeSleepRestoresToRebasedDayBrightness() {
+        // Case A: night brightness key lowers from 44% (80% * 0.55) to 31.5%, sleeps, wakes by day -> restores ~57.3%.
+        desk.plug("A", into: 1, at: 0.8)
+        XCTAssertEqual(dim(1, to: 0.55), 1.0, accuracy: 1e-9)
+        assertLevel("A", 0.44)
+        pass(5)
+        desk.turn("A", to: 0.315)
+        XCTAssertTrue(controller.restoreAllAndWait(timeout: 5))
+        assertLevel("A", 0.315 / 0.55)
+
+        // Case B: night brightness key lowers to 31.5%, sleep hooks `noteUserChanges()`, wakes same night with late control -> stays 31.5%, not 17.3%.
+        desk.turn("A", to: 0.8)
+        XCTAssertEqual(dim(1, to: 0.55), 1.0, accuracy: 1e-9)
+        assertLevel("A", 0.44)
+        pass(5)
+        desk.turn("A", to: 0.315)
+        controller.noteUserChanges()
+        desk.answers = false
+        XCTAssertEqual(dim(1, to: 0.55), 0.55, accuracy: 1e-9)
+        pass(1)
+        desk.answers = true
+        controller.retryRestores()
+        pass(2)
+        assertLevel("A", 0.315)
+
+        // Case C: single-display restore (e.g. color app in front) after night key press restores ~57.3% too.
+        desk.turn("A", to: 0.8)
+        XCTAssertEqual(dim(1, to: 0.55), 1.0, accuracy: 1e-9)
+        assertLevel("A", 0.44)
+        pass(5)
+        desk.turn("A", to: 0.315)
+        _ = dim(1, to: nil)
+        pass(2)
+        assertLevel("A", 0.315 / 0.55)
+    }
 }
 
 // MARK: - Regressions: light

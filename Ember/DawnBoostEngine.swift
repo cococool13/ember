@@ -593,7 +593,8 @@ final class DawnBoostEngine {
     }
 
     private func renderStaticFrame(opacity: Double, force: Bool) {
-        guard let layer = metalLayer,
+        guard let win = window, win.occlusionState.contains(.visible),
+              let layer = metalLayer,
               let activeRenderer = renderer
         else {
             return

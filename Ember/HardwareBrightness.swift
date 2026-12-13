@@ -454,7 +454,9 @@ final class HardwareBrightnessController: @unchecked Sendable {
     func restore(displayID: CGDirectDisplayID) {
         // Every frame comes by here for a display in true color, and nearly always there is nothing to give back.
         let (wasWaiting, isAnyDimmed) = lock.withLock { (waiting.remove(displayID) != nil, !backlights.isEmpty) }
-        guard isAnyDimmed, let monitor = control.monitor(on: displayID) else { return }
+        guard isAnyDimmed else { return }
+        noteUserChanges()
+        guard let monitor = control.monitor(on: displayID) else { return }
         let isNews = lock.withLock {
             // One that was to be dimmed again may have used up its retries.
             guard let light = backlights[monitor], !light.isUnrestored || wasWaiting else { return false }
@@ -493,8 +495,23 @@ final class HardwareBrightnessController: @unchecked Sendable {
         queue.sync {}
     }
 
+    /// Captures manual brightness key presses made while dimmed before sleep or restore detaches the dim context.
+    func noteUserChanges() {
+        let dimmed = lock.withLock { backlights.filter { !$0.value.isUnrestored && $0.value.isSettled(at: now()) }.keys.sorted() }
+        for monitor in dimmed {
+            guard let displayID = control.displayID(of: monitor), control.isAvailable(on: displayID),
+                  let level = control.brightness(of: displayID) else { continue }
+            lock.withLock {
+                guard var light = backlights[monitor], !light.isUnrestored, light.isSettled(at: now()) else { return }
+                if light.rebase.observe(hardwareBrightness: level, currentDim: light.dim) { light.luminance = nil }
+                backlights[monitor] = light
+            }
+        }
+    }
+
     private func markAllUnrestored() -> Bool {
-        lock.withLock {
+        noteUserChanges()
+        return lock.withLock {
             waiting.removeAll()
             for monitor in backlights.keys {
                 backlights[monitor]?.isUnrestored = true

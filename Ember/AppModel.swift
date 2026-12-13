@@ -754,6 +754,9 @@ final class AppModel: ObservableObject {
         timer?.invalidate()
         timer = nil
         roomSync.cancelRetries()
+        if !Self.isRunningTests {
+            HardwareBrightnessController.shared.noteUserChanges()
+        }
         closeLedger()
         if !Self.isRunningTests {
             ambientSensor.stop()

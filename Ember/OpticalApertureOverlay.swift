@@ -591,6 +591,7 @@ final class OpticalApertureOverlay {
     private var surfaces: [CGDirectDisplayID: DisplaySurface] = [:]
     private var renderer: OpticalVeilRenderer?
     private var frameClock: FrameClock?
+    private var pendingFadeOutWork: DispatchWorkItem?
     private var lastFrameTimestamp: CFTimeInterval = 0
     private var lastDragRefreshTimestamp: CFTimeInterval = 0
     private var workspaceObservers: [NSObjectProtocol] = []
@@ -629,6 +630,8 @@ final class OpticalApertureOverlay {
         lastLoupeActive = loupeActive && shouldVeil
         lastExplicitLoupePoint = loupePoint
         if shouldVeil {
+            pendingFadeOutWork?.cancel()
+            pendingFadeOutWork = nil
             // A veil that has to go fades out in the look it has. In the new one, which is neutral, it would be gone with the next
             // frame, and the screen would flash white before the gamma table has caught up.
             lastTarget = target
@@ -744,6 +747,8 @@ final class OpticalApertureOverlay {
     }
 
     func hideAll() {
+        pendingFadeOutWork?.cancel()
+        pendingFadeOutWork = nil
         stopAnimationClock()
         removeAllMonitors()
         for id in Array(surfaces.keys) {
@@ -762,17 +767,33 @@ final class OpticalApertureOverlay {
             hideAll()
             return
         }
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if reduceMotion {
+        // Occluded or lock-screen surfaces are invisible and `nextDrawable()` can block main; remove immediately.
+        guard surfaces.values.contains(where: { $0.window.occlusionState.contains(.visible) }) else {
             hideAll()
             return
         }
-        for surface in surfaces.values {
-            surface.opacitySpring.setTarget(0.0, immediate: false)
-            surface.loupeRadiusSpring.setTarget(0.0, immediate: false)
-        }
         updateMonitors(active: false, trackMouseMotion: false)
-        syncAnimationClock()
+        guard pendingFadeOutWork == nil else { return }
+        // Delay veil fade-out until DisplayEngine `.peek` LUT warming finishes so true-color cuts don't flash 3.6× bright.
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingFadeOutWork = nil
+            guard !self.surfaces.isEmpty else {
+                self.hideAll()
+                return
+            }
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                self.hideAll()
+                return
+            }
+            for surface in self.surfaces.values {
+                surface.opacitySpring.setTarget(0.0, immediate: false)
+                surface.loupeRadiusSpring.setTarget(0.0, immediate: false)
+            }
+            self.syncAnimationClock()
+        }
+        pendingFadeOutWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + DisplayEngine.TransitionStyle.peek.duration, execute: work)
     }
 
     private func ensureRenderer() -> OpticalVeilRenderer? {
@@ -939,8 +960,8 @@ final class OpticalApertureOverlay {
             loupeStrength: loupeStrength
         )
 
-        if surface.lastUniforms != uniforms {
-            // Without a free drawable within a second this gives up, and the next update draws it.
+        if surface.lastUniforms != uniforms, surface.window.occlusionState.contains(.visible) {
+            // Skip occluded/lock-screen surfaces so `nextDrawable()` never stalls the main thread.
             if let drawable = surface.metalLayer.nextDrawable(),
                renderer.render(uniforms: uniforms, to: drawable)
             {

@@ -41,7 +41,7 @@ private struct DisplaysColumn: View {
             CoalCard("All displays") {
                 ControlToggle(
                     "Hardware dimming",
-                    caption: "Uses the built-in backlight where macOS allows it. External and other displays dim cleanly in gamma.",
+                    caption: "Uses the backlight of every display with a brightness slider in System Settings. Other displays dim in gamma.",
                     isOn: $model.hardwareDimmingEnabled
                 )
                 ControlRule()

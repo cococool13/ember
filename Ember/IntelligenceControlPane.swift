@@ -321,12 +321,8 @@ private struct ShortcutsCard: View {
         }
     }
 
-    /// Before macOS 26 the icon's window is Ember's own, and the global monitor `StatusItem` scrolls by never hears of it.
     private var iconGestures: String {
-        if #available(macOS 26.0, *) {
-            return "On the menu bar icon: scroll for warmth, Option-scroll for brightness, right-click for more."
-        }
-        return "Right-click the menu bar icon for more."
+        "On the menu bar icon: scroll for warmth, Option-scroll for brightness, right-click for more."
     }
 
     /// VoiceOver doesn't read the symbols as keys.

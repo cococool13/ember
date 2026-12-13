@@ -291,6 +291,7 @@ final class ScreenPhotonSampler: ObservableObject {
                 // 32×18 BGRA = 2,304 bytes per frame: negligible GPU/memory footprint.
                 config.width = 32
                 config.height = 18
+                config.preservesAspectRatio = false
                 config.pixelFormat = kCVPixelFormatType_32BGRA
                 config.minimumFrameInterval = CMTime(value: 2, timescale: 3) // 1.5 Hz
                 config.queueDepth = 2
