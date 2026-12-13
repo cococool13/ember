@@ -17,14 +17,14 @@ struct DawnBoostNotchMetrics: Equatable, Sendable {
 struct DawnBoostHaloUniforms: Equatable, Sendable {
     /// `(emissionR, emissionG, emissionB, opacity)` in extended linear Display P3 (>1.0 for EDR)
     var emissionAndOpacity: SIMD4<Float>
-    /// `(viewportWidthPts, viewportHeightPts, haloThicknessPts, cornerRadiusPts)`
+    /// `(viewportWidthPts, viewportHeightPts, haloThicknessPts, menuBarInsetPts)`
     var geometry: SIMD4<Float>
     /// `(notchInsetPts, notchWidthPts, notchCenterXPts, skyBias)`
     var notchAndSky: SIMD4<Float>
 
     init(
         emissionAndOpacity: SIMD4<Float> = .zero,
-        geometry: SIMD4<Float> = SIMD4<Float>(1, 1, 16, 16),
+        geometry: SIMD4<Float> = SIMD4<Float>(1, 1, 16, 0),
         notchAndSky: SIMD4<Float> = SIMD4<Float>(0, 0, 0, 1)
     ) {
         self.emissionAndOpacity = emissionAndOpacity
@@ -103,6 +103,28 @@ enum DawnBoostMath {
         return edrActive ? 1.0 : safePotential
     }
 
+    /// A display as the halo sees it: the headroom it has now, and the most it can ever have.
+    struct HaloDisplay: Equatable, Sendable {
+        var id: CGDirectDisplayID
+        var live: Double
+        var potential: Double
+
+        /// What the halo can count on. Close to 1 the panel isn't in HDR, or has only begun to make room for it, and it will go up
+        /// to the most it can have.
+        var headroom: Double {
+            DawnBoostMath.discoverableHeadroom(live: live > 1.05 ? live : 1, potential: potential, edrActive: false)
+        }
+    }
+
+    /// The display with the most potential. The headroom it has now is no measure. On the very display the halo lights up it starts
+    /// from 1 and stays below the potential, and the halo would move to the next one or go out. A display pinned to true color gets
+    /// none.
+    static func haloDisplay(among displays: [HaloDisplay], pinned: Set<CGDirectDisplayID>) -> HaloDisplay? {
+        displays
+            .filter { !pinned.contains($0.id) && $0.potential > 1.05 }
+            .max { $0.potential < $1.potential }
+    }
+
     /// Pure notch geometry computation from screen frame, top safe area inset, and auxiliary menu-bar rects.
     static func notchMetrics(
         screenFrame: CGRect,
@@ -132,6 +154,11 @@ enum DawnBoostMath {
         )
     }
 
+    /// How much of the top of a screen the menu bar takes: nothing while it hides itself.
+    static func menuBarInset(frame: CGRect, visibleFrame: CGRect) -> CGFloat {
+        max(0, frame.maxY - visibleFrame.maxY)
+    }
+
     /// Reads notch geometry from an AppKit `NSScreen`.
     @MainActor
     static func notchMetrics(for screen: NSScreen) -> DawnBoostNotchMetrics {
@@ -150,6 +177,7 @@ enum DawnBoostMath {
         maxHeadroom: Double,
         opacity: Double,
         notch: DawnBoostNotchMetrics = .none,
+        menuBarInset: CGFloat = 0,
         skyBias: Double = 1.0,
         thicknessOverride: CGFloat? = nil
     ) -> DawnBoostHaloUniforms {
@@ -162,7 +190,9 @@ enum DawnBoostMath {
 
         return DawnBoostHaloUniforms(
             emissionAndOpacity: SIMD4<Float>(rgb.r, rgb.g, rgb.b, clampedOpacity),
-            geometry: SIMD4<Float>(Float(width), Float(height), Float(max(4.0, thickness)), 16.0),
+            geometry: SIMD4<Float>(
+                Float(width), Float(height), Float(max(4.0, thickness)), Float(min(height, max(0.0, menuBarInset)))
+            ),
             notchAndSky: SIMD4<Float>(
                 Float(max(0.0, notch.inset)),
                 Float(max(0.0, notch.width)),
@@ -308,12 +338,14 @@ final class DawnBoostEngine {
     private var frameClock: FrameClock?
     private var observers: [NSObjectProtocol] = []
 
-    private var requestedIntensity: Double = 0
+    private(set) var requestedIntensity: Double = 0
+    private var pinnedDisplays: Set<CGDirectDisplayID> = []
     private var activeIntensity: Double = 0
     private var activeHeadroom: Double = 1.0
     private var activeScreenID: CGDirectDisplayID?
     private var activeFrame: CGRect = .zero
     private var activeNotch: DawnBoostNotchMetrics = .none
+    private var activeMenuBarInset: CGFloat = 0
     private var lastRenderedUniforms: DawnBoostHaloUniforms?
 
     private var currentOpacity: Double = 0
@@ -324,22 +356,35 @@ final class DawnBoostEngine {
 
     private init() {}
 
-    /// Queries the best usable live EDR headroom across connected displays (>1.0 on XDR, 1.0 on SDR).
-    static func currentEDRHeadroom() -> Double {
+    /// The usable EDR headroom of the display the halo would go on (>1.0 on XDR, 1.0 when there is none).
+    static func currentEDRHeadroom(pinned: Set<CGDirectDisplayID> = []) -> Double {
         guard !Self.isRunningTests else { return 1.0 }
-        return NSScreen.screens
-            .map { screen in
-                DawnBoostMath.discoverableHeadroom(
-                    live: Double(screen.maximumExtendedDynamicRangeColorComponentValue),
-                    potential: Double(screen.maximumPotentialExtendedDynamicRangeColorComponentValue),
-                    edrActive: false
-                )
-            }
-            .max() ?? 1.0
+        return haloScreen(pinned: pinned)?.headroom ?? 1.0
     }
 
-    func update(intensity: Double) {
+    private static func haloScreen(
+        pinned: Set<CGDirectDisplayID>
+    ) -> (screen: NSScreen, id: CGDirectDisplayID, headroom: Double)? {
+        let screenNumberKey = NSDeviceDescriptionKey("NSScreenNumber")
+        var screens: [CGDirectDisplayID: NSScreen] = [:]
+        let displays = NSScreen.screens.compactMap { screen -> DawnBoostMath.HaloDisplay? in
+            guard let id = screen.deviceDescription[screenNumberKey] as? CGDirectDisplayID else { return nil }
+            screens[id] = screen
+            return DawnBoostMath.HaloDisplay(
+                id: id,
+                live: Double(screen.maximumExtendedDynamicRangeColorComponentValue),
+                potential: Double(screen.maximumPotentialExtendedDynamicRangeColorComponentValue)
+            )
+        }
+        guard let best = DawnBoostMath.haloDisplay(among: displays, pinned: pinned), let screen = screens[best.id] else {
+            return nil
+        }
+        return (screen, best.id, best.headroom)
+    }
+
+    func update(intensity: Double, pinned: Set<CGDirectDisplayID> = []) {
         requestedIntensity = intensity
+        pinnedDisplays = pinned
         guard !Self.isRunningTests else { return }
 
         let thermal = DawnBoostMath.thermalScale(
@@ -352,30 +397,13 @@ final class DawnBoostEngine {
             return
         }
 
-        let bestScreen: (screen: NSScreen, headroom: Double)? = NSScreen.screens
-            .map { screen in
-                (
-                    screen: screen,
-                    headroom: DawnBoostMath.discoverableHeadroom(
-                        live: Double(screen.maximumExtendedDynamicRangeColorComponentValue),
-                        potential: Double(screen.maximumPotentialExtendedDynamicRangeColorComponentValue),
-                        edrActive: false
-                    )
-                )
-            }
-            .max(by: { $0.headroom < $1.headroom })
-
-        guard let bestScreen, bestScreen.headroom > 1.05 else {
+        guard let (screen, screenID, headroom) = Self.haloScreen(pinned: pinned) else {
             stop(animated: true)
             return
         }
-
-        let screen = bestScreen.screen
-        let headroom = bestScreen.headroom
-        let screenNumberKey = NSDeviceDescriptionKey("NSScreenNumber")
-        let screenID = screen.deviceDescription[screenNumberKey] as? CGDirectDisplayID
         let notch = DawnBoostMath.notchMetrics(for: screen)
         let frame = screen.frame
+        let menuBarInset = DawnBoostMath.menuBarInset(frame: frame, visibleFrame: screen.visibleFrame)
 
         let changed = window == nil
             || tearDownOnSettle
@@ -384,7 +412,10 @@ final class DawnBoostEngine {
             || screenID != activeScreenID
             || frame != activeFrame
             || notch != activeNotch
+            || menuBarInset != activeMenuBarInset
             || targetOpacity < 0.99
+            // Behind the lock screen there is no drawable, and the last frame of the fade can get lost.
+            || (frameClock == nil && lastRenderedUniforms != uniforms(opacity: 1))
 
         guard changed else { return }
 
@@ -393,6 +424,7 @@ final class DawnBoostEngine {
         activeScreenID = screenID
         activeFrame = frame
         activeNotch = notch
+        activeMenuBarInset = menuBarInset
         tearDownOnSettle = false
 
         guard ensureOverlay(for: frame) else {
@@ -495,7 +527,6 @@ final class DawnBoostEngine {
         layer.isOpaque = false
         layer.framebufferOnly = false
         layer.maximumDrawableCount = 2
-        layer.allowsNextDrawableTimeout = false
         layer.presentsWithTransaction = false
         layer.contentsScale = 1.0
         layer.frame = localBounds
@@ -550,6 +581,17 @@ final class DawnBoostEngine {
         return true
     }
 
+    private func uniforms(opacity: Double) -> DawnBoostHaloUniforms {
+        DawnBoostMath.makeUniforms(
+            viewportSize: activeFrame.size,
+            intensity: activeIntensity,
+            maxHeadroom: activeHeadroom,
+            opacity: opacity,
+            notch: activeNotch,
+            menuBarInset: activeMenuBarInset
+        )
+    }
+
     private func renderStaticFrame(opacity: Double, force: Bool) {
         guard let layer = metalLayer,
               let activeRenderer = renderer
@@ -557,14 +599,7 @@ final class DawnBoostEngine {
             return
         }
 
-        let uniforms = DawnBoostMath.makeUniforms(
-            viewportSize: activeFrame.size,
-            intensity: activeIntensity,
-            maxHeadroom: activeHeadroom,
-            opacity: opacity,
-            notch: activeNotch
-        )
-
+        let uniforms = self.uniforms(opacity: opacity)
         if !force, lastRenderedUniforms == uniforms {
             return
         }
@@ -595,6 +630,7 @@ final class DawnBoostEngine {
         activeScreenID = nil
         activeFrame = .zero
         activeNotch = .none
+        activeMenuBarInset = 0
         currentOpacity = 0
         targetOpacity = 0
         tearDownOnSettle = false
@@ -606,13 +642,15 @@ final class DawnBoostEngine {
         let names: [Notification.Name] = [
             ProcessInfo.thermalStateDidChangeNotification,
             Notification.Name.NSProcessInfoPowerStateDidChange,
-            NSApplication.didChangeScreenParametersNotification
+            NSApplication.didChangeScreenParametersNotification,
+            // In sight again after the lock screen, the halo may still have to be drawn.
+            NSWindow.didChangeOcclusionStateNotification
         ]
         observers = names.map { name in
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self, self.requestedIntensity > 0.02 else { return }
-                    self.update(intensity: self.requestedIntensity)
+                    self.update(intensity: self.requestedIntensity, pinned: self.pinnedDisplays)
                 }
             }
         }

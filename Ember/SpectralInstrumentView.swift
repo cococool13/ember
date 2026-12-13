@@ -92,12 +92,31 @@ struct SpectralInstrumentView: View {
         let mainPlan = mainDisplay.flatMap { model.lastDisplayPlans[$0.id] }
 
         if let preview = model.preview {
-            let base = DisplayEngine.Target(kelvin: preview.kelvin, dim: preview.dim)
-            let darkroomMix = model.darkroomEnabled && !DisplayEngine.isNeutral(base) ? 1.0 : 0.0
-            target = DisplayEngine.Target(kelvin: preview.kelvin, dim: preview.dim, darkroomMix: darkroomMix)
+            if mainDisplay?.override.pinnedTrueColor == true {
+                target = .neutral
+            } else {
+                var base = DisplayEngine.Target(kelvin: preview.kelvin, dim: preview.dim)
+                if model.manualKelvinOffset != 0 || model.manualDimOffset != 0 {
+                    base.kelvin = min(Schedule.dayKelvin, max(1200, base.kelvin + model.manualKelvinOffset))
+                    base.dim = min(1.0, max(0.2, base.dim + model.manualDimOffset))
+                }
+                if let mainDisplay {
+                    base = model.displayManager.effectiveTarget(
+                        for: mainDisplay.id,
+                        baseTarget: base,
+                        colorBypassDisplayIDs: [],
+                        perDisplayBypass: false,
+                        colorAppActive: false
+                    )
+                }
+                let darkroomMix = model.darkroomEnabled && !DisplayEngine.isNeutral(base) ? 1.0 : 0.0
+                target = DisplayEngine.Target(kelvin: base.kelvin, dim: base.dim, darkroomMix: darkroomMix)
+            }
+        } else if model.peekingTrueColor {
+            target = .neutral
         } else if let planTarget = mainPlan?.target {
             target = planTarget
-        } else if model.isActive, !model.peekingTrueColor {
+        } else if model.isActive {
             if let mainDisplay, mainDisplay.override.pinnedTrueColor || mainDisplay.isColorAppBypassed {
                 target = .neutral
             } else {
@@ -199,8 +218,18 @@ struct SpectralInstrumentView: View {
             SpectralScience.spectrum(LightGains(r: 1, g: 1, b: 1), primaries: snapshot.primaries)
         }
 
-        private var kelvinText: String {
-            "\(Int(snapshot.kelvin.rounded())) K"
+        private var lightText: String {
+            ControlFormat.light(
+                DisplayEngine.Target(
+                    kelvin: snapshot.kelvin,
+                    dim: snapshot.dim,
+                    darkroomMix: snapshot.isDarkroom ? 1 : 0
+                )
+            )
+        }
+
+        private var spokenLightText: String {
+            lightText.replacingOccurrences(of: " K", with: " kelvin")
         }
 
         private var dimPercent: Int {
@@ -236,7 +265,8 @@ struct SpectralInstrumentView: View {
         }
 
         private var headerRow: some View {
-            HStack(alignment: .center, spacing: 8) {
+            let pill = Capsule(style: .circular)
+            return HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Screen spectrum")
                         .font(.system(size: 13, weight: .semibold))
@@ -246,24 +276,26 @@ struct SpectralInstrumentView: View {
                         .font(Theme.mono(10))
                         .monospacedDigit()
                         .foregroundStyle(Theme.ash2)
+                        .accessibilityLabel("380 to 780 nanometers, CIE S 026")
                 }
 
                 Spacer(minLength: 8)
 
-                Text("\(kelvinText) · \(dimPercent)%")
+                Text("\(lightText) · \(dimPercent)%")
                     .font(Theme.mono(11))
                     .monospacedDigit()
                     .foregroundStyle(Theme.ashInk)
+                    .accessibilityLabel("\(spokenLightText), \(dimPercent) percent")
 
                 Text(snapshot.statusTag)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(snapshot.emphasizeStatus ? Theme.ember : Theme.ash2)
+                    .lineLimit(1)
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Theme.coal)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .padding(.vertical, 2)
+                    .background(Theme.coal, in: pill)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(
+                        pill.strokeBorder(
                             snapshot.emphasizeStatus ? Theme.ember : Theme.steel,
                             lineWidth: Theme.hairline
                         )
@@ -279,10 +311,11 @@ struct SpectralInstrumentView: View {
             return VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 12) {
                     legendItem(label: "Output", color: curveColor, dashed: false, lineWidth: 2)
-                    legendItem(label: "White", color: Theme.steel, dashed: false, lineWidth: 1.5)
-                    legendItem(label: "ipRGC 490 nm", color: Theme.ash2.opacity(0.75), dashed: true, lineWidth: 1)
+                    legendItem(label: "White", color: Theme.ash2.opacity(0.55), dashed: false, lineWidth: 1.5)
+                    legendItem(label: "ipRGC 490 nm", color: Theme.ash2.opacity(0.65), dashed: true, lineWidth: 1)
                     Spacer(minLength: 0)
                 }
+                .accessibilityHidden(true)
 
                 Canvas { context, size in
                     drawSpectrum(
@@ -296,7 +329,7 @@ struct SpectralInstrumentView: View {
                 .frame(height: 136)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(
-                    "Screen spectrum, \(snapshot.statusTag), \(kelvinText), \(dimPercent) percent brightness"
+                    "Screen spectrum, \(snapshot.statusTag), \(spokenLightText), \(dimPercent) percent brightness"
                 )
                 .accessibilityValue(
                     "m-DER \(mDERText), melanopic cut \(melanopicCutPercent) percent, rod cut \(rodCutPercent) percent"
@@ -418,7 +451,7 @@ struct SpectralInstrumentView: View {
             context.fill(melanopicFill, with: .color(Theme.ash2.opacity(0.14)))
             context.stroke(
                 melanopicCurve,
-                with: .color(Theme.ash2.opacity(0.5)),
+                with: .color(Theme.ash2.opacity(0.65)),
                 style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round, dash: [3, 3])
             )
 
@@ -426,7 +459,7 @@ struct SpectralInstrumentView: View {
             let whitePath = curvePath(samples: baseline, xForWavelength: xForWavelength, yForValue: yForValue)
             context.stroke(
                 whitePath,
-                with: .color(Theme.steel),
+                with: .color(Theme.ash2.opacity(0.55)),
                 style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round)
             )
 
@@ -522,7 +555,7 @@ struct SpectralInstrumentView: View {
                     .lineLimit(1)
 
                 Text(value)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(accentValue ? Theme.ember : Theme.ashInk)
                     .lineLimit(1)

@@ -41,7 +41,7 @@ private struct DisplaysColumn: View {
             CoalCard("All displays") {
                 ControlToggle(
                     "Hardware dimming",
-                    caption: "Uses the backlight where macOS or DDC can set it. Other displays dim in software.",
+                    caption: "Uses the built-in backlight where macOS allows it. External and other displays dim cleanly in gamma.",
                     isOn: $model.hardwareDimmingEnabled
                 )
                 ControlRule()
@@ -79,7 +79,7 @@ private struct DisplaysColumn: View {
         .apertureDisplays(model.showsApertures ? model.veiledDisplayIDs : [])
     }
 
-    /// For an external display all that is known is that there is a channel to ask over.
+    /// Backlight dimming status for displays exposing a macOS hardware brightness slider.
     private func backlight(of display: ManagedDisplay) -> String {
         if !model.hardwareDimmingEnabled {
             return "Off"
@@ -87,7 +87,7 @@ private struct DisplaysColumn: View {
         if !display.supportsHardwareBrightness {
             return "Not available"
         }
-        return display.isBuiltIn ? "On" : "If it answers"
+        return "On"
     }
 }
 

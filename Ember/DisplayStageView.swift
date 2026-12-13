@@ -75,9 +75,9 @@ struct DisplayStageView: View {
         }
         .frame(idealWidth: 432, maxWidth: .infinity)
         .background(Theme.coal)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
                 .strokeBorder(Theme.steel, lineWidth: Theme.hairline)
         )
     }
@@ -162,12 +162,23 @@ struct DisplayStageView: View {
             // Inset slightly so touching displays maintain crisp bezel separation
             let gapInset: CGFloat = displays.count > 1 ? min(3, min(rawRect.width, rawRect.height) * 0.04) : 0
             let bezel = rawRect.insetBy(dx: gapInset, dy: gapInset)
-            let clamped = CGRect(
-                x: bezel.minX,
-                y: bezel.minY,
-                width: max(44, bezel.width),
-                height: max(44, bezel.height)
-            )
+            let clamped: CGRect
+            if displays.count == 1 {
+                clamped = CGRect(
+                    x: bezel.minX,
+                    y: bezel.minY,
+                    width: max(44, bezel.width),
+                    height: max(44, bezel.height)
+                )
+            } else {
+                // Keep multi-display bezels strictly inside their proportional bounds so clamped tiles never overlap.
+                clamped = CGRect(
+                    x: bezel.minX,
+                    y: bezel.minY,
+                    width: max(1, bezel.width),
+                    height: max(1, bezel.height)
+                )
+            }
             return DisplayPlacement(display: display, rect: clamped)
         }
     }
@@ -249,12 +260,10 @@ private struct DisplayBezelButton: View {
 
     private var readoutText: String {
         if let target = plan?.target {
-            let kelvin = Int(target.kelvin.rounded())
-            let dimPercent = Int((min(1, max(0, target.dim)) * 100).rounded())
-            return "\(kelvin) K · \(dimPercent)%"
+            return "\(ControlFormat.light(target)) · \(ControlFormat.percent(min(1, max(0, target.dim))))"
         }
         if display.override.pinnedTrueColor {
-            return "6500 K · 100%"
+            return "\(ControlFormat.light(.neutral)) · \(ControlFormat.percent(1))"
         }
         return "—"
     }
@@ -278,6 +287,10 @@ private struct DisplayBezelButton: View {
         return nil
     }
 
+    private var showsSecondaryPills: Bool {
+        rect.height >= 72 && rect.width >= 120
+    }
+
     private var isCompactHeight: Bool {
         rect.height < 96
     }
@@ -285,7 +298,10 @@ private struct DisplayBezelButton: View {
     private var accessibilitySummary: String {
         var parts = [display.name, gamutBadge]
         if readoutText != "—" {
-            parts.append(readoutText)
+            let spoken = readoutText
+                .replacingOccurrences(of: " K", with: " kelvin")
+                .replacingOccurrences(of: " · ", with: ", ")
+            parts.append(spoken)
         }
         if let pill = statusPill {
             parts.append(pill.label)
@@ -302,19 +318,32 @@ private struct DisplayBezelButton: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
 
-                if isCompactHeight {
-                    HStack(spacing: 4) {
-                        badgePill(text: gamutBadge, textColor: Theme.ash2, borderColor: Theme.steel)
+                if showsSecondaryPills {
+                    if isCompactHeight {
                         if let pill = statusPill {
-                            badgePill(
-                                text: pill.label,
-                                textColor: pill.emphasized ? Theme.ember : Theme.ashInk,
-                                borderColor: pill.emphasized ? Theme.ember : Theme.steel
-                            )
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 4) {
+                                    badgePill(text: gamutBadge, textColor: Theme.ash2, borderColor: Theme.steel)
+                                        .fixedSize()
+                                    badgePill(
+                                        text: pill.label,
+                                        textColor: pill.emphasized ? Theme.ember : Theme.ashInk,
+                                        borderColor: pill.emphasized ? Theme.ember : Theme.steel
+                                    )
+                                    .fixedSize()
+                                }
+                                badgePill(
+                                    text: pill.label,
+                                    textColor: pill.emphasized ? Theme.ember : Theme.ashInk,
+                                    borderColor: pill.emphasized ? Theme.ember : Theme.steel
+                                )
+                            }
+                        } else {
+                            badgePill(text: gamutBadge, textColor: Theme.ash2, borderColor: Theme.steel)
                         }
+                    } else {
+                        badgePill(text: gamutBadge, textColor: Theme.ash2, borderColor: Theme.steel)
                     }
-                } else {
-                    badgePill(text: gamutBadge, textColor: Theme.ash2, borderColor: Theme.steel)
                 }
 
                 Text(readoutText)
@@ -324,7 +353,7 @@ private struct DisplayBezelButton: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
 
-                if !isCompactHeight, let pill = statusPill {
+                if showsSecondaryPills, !isCompactHeight, let pill = statusPill {
                     badgePill(
                         text: pill.label,
                         textColor: pill.emphasized ? Theme.ember : Theme.ashInk,
@@ -332,8 +361,8 @@ private struct DisplayBezelButton: View {
                     )
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, showsSecondaryPills ? 8 : 5)
+            .padding(.vertical, showsSecondaryPills ? 6 : 4)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Theme.coalRaised)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -355,18 +384,17 @@ private struct DisplayBezelButton: View {
     }
 
     private func badgePill(text: String, textColor: Color, borderColor: Color) -> some View {
-        Text(text)
+        let pill = Capsule(style: .circular)
+        return Text(text)
             .font(.system(size: 10, weight: .medium))
             .monospacedDigit()
             .foregroundStyle(textColor)
             .lineLimit(1)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(Theme.coal)
-            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .background(Theme.coal, in: pill)
             .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(borderColor, lineWidth: Theme.hairline)
+                pill.strokeBorder(borderColor, lineWidth: Theme.hairline)
             )
     }
 }

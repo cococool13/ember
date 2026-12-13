@@ -15,15 +15,15 @@ struct CircadianOrbitView: View {
     }
 
     private enum Source {
-        case live(AppModel)
+        case live(AppModel, Date?)
         case snapshot(Snapshot)
     }
 
     private let source: Source
 
     /// Observes `model` for live circadian summary, light-log buckets, and sleep schedule.
-    init(model: AppModel) {
-        source = .live(model)
+    init(model: AppModel, now: Date? = nil) {
+        source = .live(model, now)
     }
 
     /// Deterministic initializer for previews, snapshots, and unit tests.
@@ -49,8 +49,8 @@ struct CircadianOrbitView: View {
 
     var body: some View {
         switch source {
-        case let .live(model):
-            LiveCircadianOrbit(model: model)
+        case let .live(model, now):
+            LiveCircadianOrbit(model: model, referenceDate: now)
         case let .snapshot(snapshot):
             CircadianOrbitBody(snapshot: snapshot)
         }
@@ -58,9 +58,20 @@ struct CircadianOrbitView: View {
 
     private struct LiveCircadianOrbit: View {
         @ObservedObject var model: AppModel
+        var referenceDate: Date?
 
         var body: some View {
-            let now = Date()
+            let wallNow = referenceDate ?? Date()
+            let twinTimestamp = model.circadianTwin.timestamp
+            let now: Date = {
+                if abs(wallNow.timeIntervalSince(twinTimestamp)) < 600 {
+                    return twinTimestamp
+                }
+                if twinTimestamp.timeIntervalSince(wallNow) > 3600 {
+                    return twinTimestamp
+                }
+                return wallNow
+            }()
             let effective = model.rhythm.effectiveSchedule(on: now, weekdayWake: model.wake, weekdayBed: model.bed)
             CircadianOrbitBody(snapshot: Snapshot(
                 summary: model.circadianSummary,
@@ -144,16 +155,16 @@ struct CircadianOrbitView: View {
             case .phaseAdvance: Theme.ashInk
             case .deadZone: Theme.ash2
             }
+            let pill = Capsule(style: .circular)
             return Text(zone.orbitLabel)
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(textColor)
+                .lineLimit(1)
                 .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Theme.coal)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .padding(.vertical, 2)
+                .background(Theme.coal, in: pill)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(emphasize ? Theme.ember : Theme.steel, lineWidth: Theme.hairline)
+                    pill.strokeBorder(emphasize ? Theme.ember : Theme.steel, lineWidth: Theme.hairline)
                 )
         }
 
@@ -186,7 +197,7 @@ struct CircadianOrbitView: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("24-hour body clock track")
                 .accessibilityValue(
-                    "Wake \(snapshot.wake.label), bed \(snapshot.bed.label), DLMO \(dlmoClockText), CBT minimum \(cbtMinClockText), zone \(snapshot.summary.zone.orbitLabel)"
+                    "Wake \(snapshot.wake.label), bed \(snapshot.bed.label), dim light melatonin onset \(dlmoClockText), core body temperature minimum \(cbtMinClockText), zone \(snapshot.summary.zone.orbitLabel)"
                 )
 
                 if let prescription {
@@ -209,29 +220,64 @@ struct CircadianOrbitView: View {
 
         private func prescriptionLegend(_ prescription: LightPrescription, calendar: Calendar) -> some View {
             let seekWindow = prescription.seekAwake ?? prescription.seek
+            let seekLabel = "Seek \(Self.intervalLabel(seekWindow, calendar: calendar))"
+            let avoidLabel = "Avoid \(Self.intervalLabel(prescription.avoid, calendar: calendar))"
             let directionText = prescription.direction == .earlier ? "earlier" : "later"
             let remaining = String(format: "%.1fh", max(0, prescription.remainingHours))
+            let remainingLabel = "\(remaining) \(directionText)"
 
-            return HStack(spacing: 10) {
-                Text("Seek \(Self.intervalLabel(seekWindow, calendar: calendar))")
-                    .font(.system(size: 10, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.ashInk)
-                    .lineLimit(1)
+            return ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    Text(seekLabel)
+                        .font(.system(size: 10, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.ashInk)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
 
-                Text("Avoid \(Self.intervalLabel(prescription.avoid, calendar: calendar))")
-                    .font(.system(size: 10, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.ember)
-                    .lineLimit(1)
+                    Text(avoidLabel)
+                        .font(.system(size: 10, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.ember)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
 
-                Spacer(minLength: 4)
+                    Spacer(minLength: 4)
 
-                Text("\(remaining) \(directionText)")
-                    .font(.system(size: 10, weight: .regular))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.ash2)
-                    .lineLimit(1)
+                    Text(remainingLabel)
+                        .font(.system(size: 10, weight: .regular))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.ash2)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(seekLabel)
+                            .font(.system(size: 10, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.ashInk)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+
+                        Spacer(minLength: 4)
+
+                        Text(remainingLabel)
+                            .font(.system(size: 10, weight: .regular))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.ash2)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+
+                    Text(avoidLabel)
+                        .font(.system(size: 10, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.ember)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
             }
             .accessibilityElement(children: .combine)
         }
@@ -377,23 +423,21 @@ struct CircadianOrbitView: View {
             // Crisp outer hairline around track
             context.stroke(trackShape, with: .color(Theme.steel), lineWidth: Theme.hairline)
 
-            // Hour axis ticks & labels (0, 6, 12, 18, and subtle 24 end tick)
-            for hour in [0.0, 6.0, 12.0, 18.0, 24.0] {
+            // Hour axis ticks & labels (0, 6, 12, 18)
+            for hour in [0.0, 6.0, 12.0, 18.0] {
                 let x = xForHour(hour)
                 var tick = Path()
                 tick.move(to: CGPoint(x: x, y: trackBottom))
                 tick.addLine(to: CGPoint(x: x, y: trackBottom + 5))
                 context.stroke(tick, with: .color(Theme.steel), lineWidth: Theme.hairline)
 
-                if hour < 24.0 {
-                    let resolved = context.resolve(
-                        Text("\(Int(hour))")
-                            .font(.system(size: 10, weight: .regular))
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.ash2)
-                    )
-                    context.draw(resolved, at: CGPoint(x: x, y: trackBottom + 15), anchor: .center)
-                }
+                let resolved = context.resolve(
+                    Text("\(Int(hour))")
+                        .font(.system(size: 10, weight: .regular))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.ash2)
+                )
+                context.draw(resolved, at: CGPoint(x: x, y: trackBottom + 15), anchor: .center)
             }
 
             // Build markers
@@ -587,7 +631,7 @@ struct CircadianOrbitView: View {
 
         private var metricsRow: some View {
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 92), spacing: 8)],
+                columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2),
                 alignment: .leading,
                 spacing: 8
             ) {
@@ -612,23 +656,24 @@ struct CircadianOrbitView: View {
                     .lineLimit(1)
 
                 GeometryReader { proxy in
+                    let bar = Capsule(style: .circular)
                     ZStack(alignment: .leading) {
-                        Capsule()
+                        bar
                             .fill(Theme.coalRaised)
-                        Capsule()
+                        bar
                             .fill(Theme.ember)
                             .frame(width: clampedPressure > 0 ? max(3, proxy.size.width * clampedPressure) : 0)
                             .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: clampedPressure)
                     }
                     .overlay(
-                        Capsule().strokeBorder(Theme.steel, lineWidth: Theme.hairline)
+                        bar.strokeBorder(Theme.steel, lineWidth: Theme.hairline)
                     )
                 }
                 .frame(height: 5)
                 .padding(.top, 5)
                 .padding(.bottom, 2)
             }
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 10)
             .padding(.vertical, 9)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(Theme.coal)
@@ -641,7 +686,10 @@ struct CircadianOrbitView: View {
         }
 
         private func lightScoreWell(title: String, score: Int?) -> some View {
-            VStack(alignment: .leading, spacing: 3) {
+            let isWithheldOnTravel = score == nil && snapshot.summary.prescription != nil
+            let subtitle = score == nil ? (isWithheldOnTravel ? "Withheld on travel" : "< 30m logged") : "of 100"
+
+            return VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(Theme.ash2)
@@ -650,16 +698,17 @@ struct CircadianOrbitView: View {
                 Text(score.map { "\($0)" } ?? "—")
                     .font(.system(size: 15, weight: .semibold))
                     .monospacedDigit()
-                    .foregroundStyle(Theme.ashInk)
+                    .foregroundStyle(score == nil ? Theme.ash2 : Theme.ashInk)
                     .lineLimit(1)
+                    .accessibilityLabel(score.map { "\($0)" } ?? "No score yet")
 
-                Text(score == nil ? "< 30m logged" : "of 100")
+                Text(subtitle)
                     .font(.system(size: 10, weight: .regular))
                     .monospacedDigit()
                     .foregroundStyle(Theme.ash2)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 10)
             .padding(.vertical, 9)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(Theme.coal)
@@ -680,6 +729,7 @@ struct CircadianOrbitView: View {
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(Theme.ash2)
                     .lineLimit(1)
+                    .accessibilityLabel("Dim light melatonin onset")
 
                 Text(dlmoClockText)
                     .font(.system(size: 15, weight: .semibold))
@@ -694,7 +744,7 @@ struct CircadianOrbitView: View {
                     .foregroundStyle(highlightDrift ? Theme.ember : Theme.ash2)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 10)
             .padding(.vertical, 9)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(Theme.coal)
@@ -722,6 +772,7 @@ struct CircadianOrbitView: View {
                             .font(Theme.mono(10))
                             .monospacedDigit()
                             .foregroundStyle(Theme.ash2)
+                            .accessibilityLabel("Peak \(Int(peakMEDI.rounded())) lux, \(observed.count) hours")
                     }
                 }
 

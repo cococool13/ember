@@ -1,7 +1,6 @@
 import CoreGraphics
 import Darwin
 import Foundation
-import IOKit
 
 /// Splits a requested dim factor into hardware backlight brightness and remaining
 /// software gamma-table dim, preferring hardware dimming first to preserve full bit depth.
@@ -43,27 +42,22 @@ struct HardwareDimSplit: Equatable, Sendable {
 }
 
 /// Pure, testable state machine that reconciles Ember's dimming with manual user
-/// brightness adjustments (Mac brightness keys or external monitor OSD).
+/// brightness adjustments (Mac brightness keys or a monitor's slider).
 ///
 /// Whenever observed physical brightness drifts more than `driftThreshold` (0.025)
 /// from `lastWrittenHardware`, `baseline` is rebased cleanly so `baseline * currentDim`
-/// matches the user's new physical brightness (clamped to `[0.05, 1.0]`).
+/// matches the user's new physical brightness (clamped to `[0, 1]`).
 struct UserBrightnessRebase: Equatable, Sendable {
     static let driftThreshold: Double = 0.025
-    static let baselineRange: ClosedRange<Double> = 0.05 ... 1.0
+    /// Down to 0: a backlight the user keeps at 2% goes back to 2%, not up to some minimum.
+    static let baselineRange: ClosedRange<Double> = 0.0 ... 1.0
 
     var baseline: Double
     var lastWrittenHardware: Double?
-    var lastObservedHardware: Double?
 
-    init(
-        baseline: Double,
-        lastWrittenHardware: Double? = nil,
-        lastObservedHardware: Double? = nil
-    ) {
+    init(baseline: Double, lastWrittenHardware: Double? = nil) {
         self.baseline = Self.clampBaseline(baseline)
         self.lastWrittenHardware = lastWrittenHardware.map(Self.clampUnit)
-        self.lastObservedHardware = lastObservedHardware.map(Self.clampUnit)
     }
 
     /// Observes a physical hardware brightness reading while Ember is applying `currentDim`.
@@ -72,7 +66,6 @@ struct UserBrightnessRebase: Equatable, Sendable {
     mutating func observe(hardwareBrightness: Double, currentDim: Double) -> Bool {
         guard hardwareBrightness.isFinite else { return false }
         let observed = Self.clampUnit(hardwareBrightness)
-        lastObservedHardware = observed
 
         let reference = lastWrittenHardware ?? baseline
         guard abs(observed - reference) > Self.driftThreshold else {
@@ -122,134 +115,203 @@ struct UserBrightnessRebase: Equatable, Sendable {
     }
 }
 
-/// Controls display backlight brightness via DisplayServices (Apple displays) and
-/// DDC/CI VCP 0x10 via IOKit IOAVService (external monitors on Apple Silicon).
-/// All private symbols are loaded dynamically and fail safely if unavailable.
+// MARK: - Control
+
+/// A way to read and set the brightness of monitors. The app has `SystemBacklight`; tests bring their own.
+protocol BacklightControl: Sendable {
+    /// The monitor on `displayID`, by an identity it keeps when it moves to another slot. Nil when it has none, and then it
+    /// can't be told from the next one on this slot.
+    func monitor(on displayID: CGDirectDisplayID) -> String?
+    /// The slot `monitor` is on now, or nil while it isn't connected.
+    func displayID(of monitor: String) -> CGDirectDisplayID?
+    /// False for a monitor without a brightness control, and for a moment after the displays wake for one that has it.
+    func isAvailable(on displayID: CGDirectDisplayID) -> Bool
+    /// 0...1, as the brightness slider shows it.
+    func brightness(of displayID: CGDirectDisplayID) -> Double?
+    /// Whether the control took it, which it can't while it isn't available. Only a reading tells whether the monitor did too.
+    func setBrightness(_ level: Double, of displayID: CGDirectDisplayID) -> Bool
+    /// The share of its peak luminance a monitor is at, where macOS knows it.
+    func luminance(of displayID: CGDirectDisplayID) -> Double?
+}
+
+/// Controls nothing. Tests that don't bring a control of their own get this one, so they can't reach a real monitor.
+struct NoBacklight: BacklightControl {
+    func monitor(on _: CGDirectDisplayID) -> String? { nil }
+    func displayID(of _: String) -> CGDirectDisplayID? { nil }
+    func isAvailable(on _: CGDirectDisplayID) -> Bool { false }
+    func brightness(of _: CGDirectDisplayID) -> Double? { nil }
+    func setBrightness(_: Double, of _: CGDirectDisplayID) -> Bool { false }
+    func luminance(of _: CGDirectDisplayID) -> Double? { nil }
+}
+
+/// The brightness control of macOS itself: built-in panels, Apple displays and every monitor with a slider in System
+/// Settings. Its functions are private and loaded by name. Without them nothing can be controlled, and the gamma table dims.
+final class SystemBacklight: BacklightControl, @unchecked Sendable {
+    private typealias GetBrightness = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
+    private typealias SetBrightness = @convention(c) (CGDirectDisplayID, Float) -> Int32
+    private typealias CanChangeBrightness = @convention(c) (CGDirectDisplayID) -> Bool
+    private typealias GetLinearBrightness = @convention(c) (CGDirectDisplayID) -> Double
+
+    private let getBrightness: GetBrightness?
+    private let setBrightness: SetBrightness?
+    private let canChangeBrightness: CanChangeBrightness?
+    private let getLinearBrightness: GetLinearBrightness?
+
+    init() {
+        let services = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY)
+        getBrightness = Self.symbol("DisplayServicesGetBrightness", in: services)
+        setBrightness = Self.symbol("DisplayServicesSetBrightness", in: services)
+        canChangeBrightness = Self.symbol("DisplayServicesCanChangeBrightness", in: services)
+        let coreDisplay = dlopen("/System/Library/Frameworks/CoreDisplay.framework/CoreDisplay", RTLD_LAZY)
+        getLinearBrightness = Self.symbol("CoreDisplay_Display_GetLinearBrightness", in: coreDisplay)
+    }
+
+    private static func symbol<T>(_ name: String, in library: UnsafeMutableRawPointer?) -> T? {
+        guard let library, let symbol = dlsym(library, name) else { return nil }
+        return unsafeBitCast(symbol, to: T.self)
+    }
+
+    func monitor(on displayID: CGDirectDisplayID) -> String? {
+        DisplayManager.persistentUUID(of: displayID)
+    }
+
+    func displayID(of monitor: String) -> CGDirectDisplayID? {
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else { return nil }
+        var online = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetOnlineDisplayList(count, &online, &count) == .success else { return nil }
+        // Without a match there is none. The first display in the list would be some other monitor.
+        return online.prefix(Int(count)).first { DisplayManager.persistentUUID(of: $0) == monitor }
+    }
+
+    func isAvailable(on displayID: CGDirectDisplayID) -> Bool {
+        supportsDisplayServices(for: displayID) || supportsDDC(for: displayID)
+    }
+
+    func brightness(of displayID: CGDirectDisplayID) -> Double? {
+        var level: Float = 0
+        guard let getBrightness, getBrightness(displayID, &level) == 0, level.isFinite else { return nil }
+        return min(1.0, max(0.0, Double(level)))
+    }
+
+    func setBrightness(_ level: Double, of displayID: CGDirectDisplayID) -> Bool {
+        // Nothing goes out over DDC. See `supportsDDC`.
+        guard let setBrightness, supportsDisplayServices(for: displayID) else { return false }
+        return setBrightness(displayID, Float(min(1.0, max(0.0, level)))) == 0
+    }
+
+    func luminance(of displayID: CGDirectDisplayID) -> Double? {
+        guard let linear = getLinearBrightness?(displayID), linear.isFinite, linear >= 0 else { return nil }
+        return min(1.0, linear)
+    }
+
+    private func supportsDisplayServices(for displayID: CGDirectDisplayID) -> Bool {
+        guard getBrightness != nil, setBrightness != nil else { return false }
+        return canChangeBrightness?(displayID) ?? (brightness(of: displayID) != nil)
+    }
+
+    /// No monitor is dimmed over DDC/CI. macOS doesn't say which I2C channel leads to which monitor: the EDID isn't on the
+    /// channel's own branch of the registry. Going by the order in the list instead can dim the wrong one. The gamma table dims
+    /// these.
+    private func supportsDDC(for _: CGDirectDisplayID) -> Bool {
+        false
+    }
+}
+
+// MARK: - Controller
+
+/// Dims through the backlight first, which keeps the full bit depth of the gamma table, and gives every monitor its own
+/// brightness back when Ember is done.
+///
+/// Monitors go by their UUID. A display ID is only a slot. Unplug one of two monitors and the other can end up with its
+/// number, and used to end up with its brightness as well.
 final class HardwareBrightnessController: @unchecked Sendable {
-    static let shared = HardwareBrightnessController()
+    static let shared = HardwareBrightnessController(
+        control: isRunningTests ? NoBacklight() : SystemBacklight(), dimAgain: { DisplayEngine.rewriteFrame() }
+    )
 
-    private typealias DisplayServicesGetBrightnessFn = @convention(c) (
-        CGDirectDisplayID,
-        UnsafeMutablePointer<Float>
-    ) -> Int32
-    private typealias DisplayServicesSetBrightnessFn = @convention(c) (
-        CGDirectDisplayID,
-        Float
-    ) -> Int32
-    private typealias DisplayServicesCanChangeBrightnessFn = @convention(c) (
-        CGDirectDisplayID
-    ) -> Bool
+    /// A monitor that doesn't take its own brightness back, or can't be dimmed yet, is asked again this often, and for this many
+    /// times. After that it waits for `retryRestores`.
+    static let retryInterval: TimeInterval = 1
+    static let retries = 10
+    /// A reading can be this far behind a write.
+    private static let settleSeconds: TimeInterval = 0.25
 
-    private typealias IOAVServiceCreateWithServiceFn = @convention(c) (
-        CFAllocator?,
-        io_service_t
-    ) -> Unmanaged<CFTypeRef>?
-    private typealias IOAVServiceWriteI2CFn = @convention(c) (
-        CFTypeRef,
-        UInt32,
-        UInt32,
-        UnsafeMutableRawPointer,
-        UInt32
-    ) -> IOReturn
-    private typealias IOAVServiceReadI2CFn = @convention(c) (
-        CFTypeRef,
-        UInt32,
-        UInt32,
-        UnsafeMutableRawPointer,
-        UInt32
-    ) -> IOReturn
+    /// A monitor Ember has dimmed, until its own brightness is confirmed to be back.
+    private struct Backlight {
+        /// The user's own brightness, and the last one Ember sent.
+        var rebase: UserBrightnessRebase
+        /// What the monitor's own brightness was in luminance. Nil once the user has picked another one.
+        var luminance: Double?
+        /// The dim asked for last.
+        var dim = 1.0
+        /// Ember is done with this one, and `rebase.baseline` is still on its way back to it.
+        var isUnrestored = false
+        /// The last level that is known to have reached the monitor.
+        var arrived: Double?
+        var writesUnderWay = 0
+        var lastWriteAt = -TimeInterval.infinity
+        /// A brightness of an unrestored monitor that isn't from Ember, and since when it has been there.
+        var strange: (level: Double, since: TimeInterval)?
 
-    private typealias CoreDisplayGetLinearBrightnessFn = @convention(c) (
-        CGDirectDisplayID
-    ) -> Double
-
-    private let displayServicesHandle: UnsafeMutableRawPointer?
-    private let getBrightnessFn: DisplayServicesGetBrightnessFn?
-    private let setBrightnessFn: DisplayServicesSetBrightnessFn?
-    private let canChangeBrightnessFn: DisplayServicesCanChangeBrightnessFn?
-
-    private let coreDisplayHandle: UnsafeMutableRawPointer?
-    private let getLinearBrightnessFn: CoreDisplayGetLinearBrightnessFn?
-
-    private let ioKitHandle: UnsafeMutableRawPointer?
-    private let avServiceCreateFn: IOAVServiceCreateWithServiceFn?
-    private let avServiceWriteI2CFn: IOAVServiceWriteI2CFn?
-    private let avServiceReadI2CFn: IOAVServiceReadI2CFn?
-
-    private let queueKey = DispatchSpecificKey<UInt8>()
-    private let queue: DispatchQueue
-    private let lock = NSLock()
-
-    /// Per-display rebase state (baseline, lastWrittenHardware, lastObservedHardware).
-    private var rebaseStates: [CGDirectDisplayID: UserBrightnessRebase] = [:]
-    /// Optional pre-Ember CoreDisplay linear luminance captured at baseline acquisition,
-    /// cleared if the user rebases brightness so `baselineNits` smoothly tracks `baseline`.
-    private var capturedBaselineLinear: [CGDirectDisplayID: Double] = [:]
-    /// Most recent `requestedDim` applied to each display (used when rebasing before a new dim).
-    private var lastRequestedDim: [CGDirectDisplayID: Double] = [:]
-    /// Number of in-flight hardware writes queued per display (prevents misreading stale HW as user drift).
-    private var pendingWriteCount: [CGDirectDisplayID: Int] = [:]
-    /// Monotonic uptime when the last hardware write finished for each display.
-    private var lastWriteCompletedAt: [CGDirectDisplayID: TimeInterval] = [:]
-
-    /// Cached external `DCPAVServiceProxy` handles per display (`nil` value = checked and absent).
-    private var cachedAVServices: [CGDirectDisplayID: CFTypeRef?] = [:]
-    /// Cached DDC brightness readings for non-blocking main-thread lookups.
-    private var cachedDDCReadings: [CGDirectDisplayID: (value: Double, timestamp: TimeInterval)] = [:]
-    /// Displays with an active asynchronous DDC read/poll in flight.
-    private var ddcPollInFlight: Set<CGDirectDisplayID> = []
-
-    private static let displayServicesSettleSeconds: TimeInterval = 0.25
-    private static let ddcSettleSeconds: TimeInterval = 1.5
-    private static let ddcPollIntervalSeconds: TimeInterval = 1.5
-    private static let ddcI2CAddress: UInt32 = 0x37
-    private static let ddcDataAddress: UInt32 = 0x51
-    private static let ddcVCPLuminance: UInt8 = 0x10
-
-    private init() {
-        let q = DispatchQueue(label: "com.cohen.ember.hardware-brightness", qos: .utility)
-        q.setSpecific(key: queueKey, value: 1)
-        queue = q
-
-        let dsPath = "/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices"
-        let dsHandle = dlopen(dsPath, RTLD_LAZY)
-        displayServicesHandle = dsHandle
-        if let dsHandle {
-            getBrightnessFn = Self.loadSymbol(dsHandle, name: "DisplayServicesGetBrightness")
-            setBrightnessFn = Self.loadSymbol(dsHandle, name: "DisplayServicesSetBrightness")
-            canChangeBrightnessFn = Self.loadSymbol(dsHandle, name: "DisplayServicesCanChangeBrightness")
-        } else {
-            getBrightnessFn = nil
-            setBrightnessFn = nil
-            canChangeBrightnessFn = nil
+        /// No write of Ember's can still be changing what the monitor reads.
+        func isSettled(at time: TimeInterval) -> Bool {
+            writesUnderWay == 0 && time - lastWriteAt >= HardwareBrightnessController.settleSeconds
         }
 
-        let cdPath = "/System/Library/Frameworks/CoreDisplay.framework/CoreDisplay"
-        let cdHandle = dlopen(cdPath, RTLD_LAZY)
-        coreDisplayHandle = cdHandle
-        if let cdHandle {
-            getLinearBrightnessFn = Self.loadSymbol(cdHandle, name: "CoreDisplay_Display_GetLinearBrightness")
-        } else {
-            getLinearBrightnessFn = nil
+        /// Neither where Ember left it nor where it belongs: somebody has moved the slider.
+        func isUsersOwn(_ level: Double) -> Bool {
+            abs(level - rebase.baseline) > UserBrightnessRebase.driftThreshold
+                && abs(level - (rebase.lastWrittenHardware ?? rebase.baseline)) > UserBrightnessRebase.driftThreshold
         }
 
-        let ioPath = "/System/Library/Frameworks/IOKit.framework/IOKit"
-        let ioHandle = dlopen(ioPath, RTLD_LAZY)
-        ioKitHandle = ioHandle
-        if let ioHandle {
-            avServiceCreateFn = Self.loadSymbol(ioHandle, name: "IOAVServiceCreateWithService")
-            avServiceWriteI2CFn = Self.loadSymbol(ioHandle, name: "IOAVServiceWriteI2C")
-            avServiceReadI2CFn = Self.loadSymbol(ioHandle, name: "IOAVServiceReadI2C")
-        } else {
-            avServiceCreateFn = nil
-            avServiceWriteI2CFn = nil
-            avServiceReadI2CFn = nil
+        /// Dimming starts again before the monitor has its own brightness back. That one still counts, not the one it is at now.
+        mutating func resume(at level: Double?) {
+            // Without a reading the next write has to go out whatever it is.
+            rebase.lastWrittenHardware = level
+            strange = nil
+        }
+
+        mutating func finishWrite(of level: Double, arrived hasArrived: Bool, at time: TimeInterval) {
+            writesUnderWay -= 1
+            lastWriteAt = time
+            if hasArrived {
+                arrived = level
+            }
+            // Only the last one under way decides. If it never got there, the next frame has to send it again.
+            if writesUnderWay == 0 {
+                rebase.lastWrittenHardware = arrived
+            }
         }
     }
 
-    private static func loadSymbol<T>(_ handle: UnsafeMutableRawPointer, name: String) -> T? {
-        guard let sym = dlsym(handle, name) else { return nil }
-        return unsafeBitCast(sym, to: T.self)
+    private let control: BacklightControl
+    private let now: () -> TimeInterval
+    private let later: (TimeInterval, @escaping () -> Void) -> Void
+    /// Has the last frame sent once more, so `applyDim` is called again.
+    private let dimAgain: () -> Void
+    /// Everything that sets a brightness runs here, one after the other.
+    private let queue = DispatchQueue(label: "com.cohen.ember.hardware-brightness", qos: .utility)
+    private let lock = NSLock()
+    // Guarded by `lock`, which is never held while a monitor is asked something.
+    private var backlights: [String: Backlight] = [:]
+    /// Displays to be dimmed that only have the gamma table for it, because their monitor doesn't answer or reads something odd.
+    private var waiting: Set<CGDirectDisplayID> = []
+    private var retriesLeft = 0
+    private var isRetryScheduled = false
+
+    init(
+        control: BacklightControl,
+        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        later: @escaping (TimeInterval, @escaping () -> Void) -> Void = {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + $0, execute: $1)
+        },
+        dimAgain: @escaping () -> Void = {}
+    ) {
+        self.control = control
+        self.now = now
+        self.later = later
+        self.dimAgain = dimAgain
     }
 
     /// Mirrors `AppModel.isRunningTests` without crossing `@MainActor` isolation.
@@ -269,133 +331,277 @@ final class HardwareBrightnessController: @unchecked Sendable {
         return ProcessInfo.processInfo.arguments.contains { $0.contains("xctest") }
     }()
 
-    // MARK: - Cache Invalidation
-
-    /// Invalidates cached `IOAVService` and DDC readback state for a single display.
-    func invalidateCache(for displayID: CGDirectDisplayID) {
-        lock.lock()
-        cachedAVServices.removeValue(forKey: displayID)
-        cachedDDCReadings.removeValue(forKey: displayID)
-        lock.unlock()
-    }
-
-    /// Invalidates all cached `IOAVService` handles (call on display reconfiguration).
-    func invalidateAllCaches() {
-        lock.lock()
-        cachedAVServices.removeAll()
-        cachedDDCReadings.removeAll()
-        lock.unlock()
-    }
-
-    // MARK: - Luminance & Brightness Reads
-
-    /// Returns the display's physical linear luminance fraction (0...1) from CoreDisplay
-    /// when available, falling back to DisplayServices/DDC brightness raised to gamma ~2.2.
-    func readLinearBrightness(for displayID: CGDirectDisplayID) -> Double {
-        guard !Self.isRunningTests else { return 0.5 }
-        if let linear = readCoreDisplayLinear(for: displayID) {
-            return linear
-        }
-        if let perceptual = readBrightness(for: displayID) {
-            return pow(min(1.0, max(0.0, perceptual)), 2.2)
-        }
-        return 0.5
-    }
-
-    /// Estimates current physical peak white luminance (nits / cd/m²) for `displayID`.
-    /// Liquid Retina XDR / Retina panels peak ~500–600 nits in SDR; external monitors ~350 nits.
-    func estimatedCurrentNits(for displayID: CGDirectDisplayID) -> Double {
-        let peakSDRNits: Double = CGDisplayIsBuiltin(displayID) != 0 ? 500.0 : 350.0
-        let linear = readLinearBrightness(for: displayID)
-        return max(12.0, peakSDRNits * linear)
-    }
-
-    /// Estimates pre-Ember baseline peak white luminance (nits / cd/m²) using the
-    /// captured (or user-rebased) baseline brightness rather than the Ember-dimmed
-    /// hardware backlight, so `PhotonKernel` does not double-dim screen m-EDI.
-    func baselineNits(for displayID: CGDirectDisplayID) -> Double {
-        let peakSDRNits: Double = CGDisplayIsBuiltin(displayID) != 0 ? 500.0 : 350.0
-        guard !Self.isRunningTests else {
-            return max(12.0, peakSDRNits * 0.5)
-        }
-
-        lock.lock()
-        let savedBaseline = rebaseStates[displayID]?.baseline
-        let savedLinear = capturedBaselineLinear[displayID]
-        lock.unlock()
-
-        if let savedLinear {
-            return max(12.0, peakSDRNits * min(1.0, max(0.0, savedLinear)))
-        }
-        if let savedBaseline {
-            let linear = pow(min(1.0, max(0.0, savedBaseline)), 2.2)
-            return max(12.0, peakSDRNits * linear)
-        }
-        return estimatedCurrentNits(for: displayID)
-    }
-
     func supportsHardwareControl(for displayID: CGDirectDisplayID) -> Bool {
-        guard !Self.isRunningTests else { return false }
-        if supportsDisplayServices(for: displayID) {
+        control.isAvailable(on: displayID)
+    }
+
+    /// Peak white of the panel (nits / cd/m²) at the user's own brightness, without Ember's dim, or `PhotonKernel` would count
+    /// that twice. Liquid Retina XDR and Retina panels peak near 500 nits in SDR, external monitors near 350.
+    func baselineNits(for displayID: CGDirectDisplayID) -> Double {
+        let peak: Double = CGDisplayIsBuiltin(displayID) != 0 ? 500.0 : 350.0
+        let monitor = control.monitor(on: displayID)
+        let share: Double
+        if let light = lock.withLock({ monitor.flatMap { backlights[$0] } }) {
+            share = light.luminance ?? pow(light.rebase.baseline, 2.2)
+        } else {
+            share = control.luminance(of: displayID) ?? control.brightness(of: displayID).map { pow($0, 2.2) } ?? 0.5
+        }
+        return max(12.0, peak * share)
+    }
+
+    // MARK: Dimming
+
+    /// Splits `requestedDim` between the backlight and the gamma table, sends the backlight its part, and returns what is
+    /// left for the gamma table. The first call takes down the monitor's own brightness.
+    func applyDim(_ requestedDim: Double, for displayID: CGDirectDisplayID) -> Double {
+        let dim = min(1.0, max(0.0, requestedDim))
+        guard control.isAvailable(on: displayID), let monitor = control.monitor(on: displayID),
+              let baseline = baseline(of: monitor, on: displayID, dim: dim)
+        else {
+            wait(for: displayID)
+            return dim
+        }
+        let split = HardwareDimSplit.split(requestedDim: dim, baselineBrightness: baseline)
+        enqueueWrite(split.hardwareBrightness, to: monitor)
+        return split.softwareDim
+    }
+
+    /// The gamma table does it all for now. After a wake that is for a moment, but with steady light the next frame is hours away. So
+    /// the retries look out for the monitor and then ask for a frame. Until they do, the dim counts twice on a backlight that is
+    /// still lowered.
+    private func wait(for displayID: CGDirectDisplayID) {
+        let monitor = lock.withLock { !backlights.isEmpty } ? control.monitor(on: displayID) : nil
+        let isNews = lock.withLock {
+            var isNews = waiting.insert(displayID).inserted
+            if let monitor, backlights[monitor]?.isUnrestored == false {
+                backlights[monitor]?.isUnrestored = true
+                isNews = true
+            }
+            if isNews {
+                retriesLeft = Self.retries
+            }
+            return isNews
+        }
+        if isNews {
+            scheduleRetry()
+        }
+    }
+
+    /// The user's own brightness, with whatever they have changed about it since the last frame. Nil while there is no telling.
+    private func baseline(of monitor: String, on displayID: CGDirectDisplayID, dim: Double) -> Double? {
+        let known = lock.withLock {
+            let known = backlights[monitor]
+            // From here on it is being dimmed again, and no restore can start.
+            backlights[monitor]?.isUnrestored = false
+            return known
+        }
+        guard let known else {
+            guard let level = control.brightness(of: displayID) else { return nil }
+            let light = Backlight(
+                rebase: UserBrightnessRebase(baseline: level), luminance: control.luminance(of: displayID), dim: dim
+            )
+            lock.withLock {
+                backlights[monitor] = light
+                waiting.remove(displayID)
+            }
+            return light.rebase.baseline
+        }
+        let level = known.isSettled(at: now()) ? control.brightness(of: displayID) : nil
+        return lock.withLock {
+            guard var light = backlights[monitor] else { return nil }
+            if known.isUnrestored {
+                // Somebody has moved the slider, or the monitor is still coming up after a wake. The retries find out which.
+                if let level, light.isUsersOwn(level) { return nil }
+                light.resume(at: level)
+            } else if let level, light.rebase.observe(hardwareBrightness: level, currentDim: known.dim) {
+                light.luminance = nil
+            }
+            light.dim = dim
+            backlights[monitor] = light
+            waiting.remove(displayID)
+            return light.rebase.baseline
+        }
+    }
+
+    private func enqueueWrite(_ level: Double, to monitor: String) {
+        let isNews = lock.withLock {
+            guard var light = backlights[monitor] else { return false }
+            if let last = light.rebase.lastWrittenHardware, abs(last - level) < 0.002 {
+                return false
+            }
+            light.rebase.recordWrite(level)
+            light.writesUnderWay += 1
+            backlights[monitor] = light
             return true
         }
-        return supportsDDC(for: displayID)
+        guard isNews else { return }
+        queue.async { [self] in
+            // Looked up now: the slot it was on a moment ago can be another monitor's.
+            let hasArrived = control.displayID(of: monitor).map { control.setBrightness(level, of: $0) } ?? false
+            let time = now()
+            lock.withLock { backlights[monitor]?.finishWrite(of: level, arrived: hasArrived, at: time) }
+        }
     }
 
-    func readBrightness(for displayID: CGDirectDisplayID) -> Double? {
-        guard !Self.isRunningTests else { return nil }
-        if let level = readDisplayServicesBrightness(for: displayID) {
-            return level
-        }
-        if let ddc = readDDCBrightness(for: displayID) {
-            return ddc
-        }
-        lock.lock()
-        let cached = rebaseStates[displayID]?.lastWrittenHardware ?? rebaseStates[displayID]?.baseline
-        lock.unlock()
-        return cached
+    // MARK: Restoring
+
+    /// The monitors that don't have their own brightness back yet, and what it is. One that is unplugged stays in here until
+    /// it returns.
+    var unrestored: [String: Double] {
+        lock.withLock { backlights.filter { $0.value.isUnrestored }.mapValues(\.rebase.baseline) }
     }
 
-    /// Reads external monitor brightness (VCP 0x10 Luminance) via `IOAVServiceReadI2C`.
-    ///
-    /// Safe from any thread: off the main thread, performs DDC Get VCP 0x10 with retry
-    /// and backoff; on the main thread, returns the cached reading immediately and
-    /// schedules an asynchronous refresh on `queue` so UI never stalls.
-    func readDDCBrightness(for displayID: CGDirectDisplayID) -> Double? {
-        guard !Self.isRunningTests,
-              CGDisplayIsBuiltin(displayID) == 0,
-              avServiceCreateFn != nil,
-              avServiceWriteI2CFn != nil,
-              avServiceReadI2CFn != nil
-        else {
-            return nil
+    func restore(displayID: CGDirectDisplayID) {
+        // Every frame comes by here for a display in true color, and nearly always there is nothing to give back.
+        let (wasWaiting, isAnyDimmed) = lock.withLock { (waiting.remove(displayID) != nil, !backlights.isEmpty) }
+        guard isAnyDimmed, let monitor = control.monitor(on: displayID) else { return }
+        let isNews = lock.withLock {
+            // One that was to be dimmed again may have used up its retries.
+            guard let light = backlights[monitor], !light.isUnrestored || wasWaiting else { return false }
+            backlights[monitor]?.isUnrestored = true
+            return true
         }
+        if isNews {
+            startRestoring()
+        }
+    }
 
-        if Thread.isMainThread {
-            let now = ProcessInfo.processInfo.systemUptime
-            lock.lock()
-            let cached = cachedDDCReadings[displayID]
-            let shouldRefresh = !ddcPollInFlight.contains(displayID)
-                && (cached == nil || (now - cached!.timestamp) >= Self.ddcPollIntervalSeconds)
-            if shouldRefresh {
-                ddcPollInFlight.insert(displayID)
+    func restoreAll() {
+        if markAllUnrestored() {
+            startRestoring()
+        }
+    }
+
+    /// Restores every monitor and waits up to `timeout` seconds for it, so quitting never leaves one dim. Returns whether all
+    /// of them have their own brightness back. The others are asked again for as long as Ember runs.
+    @discardableResult
+    func restoreAllAndWait(timeout: TimeInterval = 0.35) -> Bool {
+        guard markAllUnrestored() else { return true }
+        // Waiting for the work item lifts everything ahead of it in the queue to the priority of whoever waits.
+        return startRestoring().wait(timeout: .now() + max(0.0, timeout)) == .success && unrestored.isEmpty
+    }
+
+    /// The displays have just woken, or a monitor came, went or got its slider back.
+    func retryRestores() {
+        if lock.withLock({ isAnythingOpen }) {
+            startRestoring()
+        }
+    }
+
+    /// Waits until everything asked for so far has gone out (tests).
+    func flush() {
+        queue.sync {}
+    }
+
+    private func markAllUnrestored() -> Bool {
+        lock.withLock {
+            waiting.removeAll()
+            for monitor in backlights.keys {
+                backlights[monitor]?.isUnrestored = true
             }
-            lock.unlock()
-
-            if shouldRefresh {
-                queue.async { [weak self] in
-                    guard let self else { return }
-                    _ = self.readDDCBrightnessBlocking(for: displayID)
-                    self.lock.lock()
-                    self.ddcPollInFlight.remove(displayID)
-                    self.lock.unlock()
-                }
-            }
-            return cached?.value
+            return !backlights.isEmpty
         }
-
-        return readDDCBrightnessBlocking(for: displayID)
     }
+
+    @discardableResult
+    private func startRestoring() -> DispatchWorkItem {
+        lock.withLock { retriesLeft = Self.retries }
+        let work = DispatchWorkItem { [self] in seeWhoAnswers() }
+        queue.async(execute: work)
+        return work
+    }
+
+    /// Runs on `queue`, so after every write that was asked for before it.
+    private func seeWhoAnswers() {
+        let back = lock.withLock { waiting }.filter(canBeDimmed)
+        // These are about to be dimmed again. Given back first, their light would go up and down.
+        let spared = Set(back.compactMap(control.monitor(on:)))
+        for monitor in unrestored.keys.sorted() where !spared.contains(monitor) {
+            restore(monitor)
+        }
+        if !back.isEmpty {
+            lock.withLock { waiting.subtract(back) }
+            dimAgain()
+        }
+        scheduleRetry()
+    }
+
+    /// Whether `applyDim` would get through now. It goes by the same.
+    private func canBeDimmed(_ displayID: CGDirectDisplayID) -> Bool {
+        guard control.isAvailable(on: displayID), let monitor = control.monitor(on: displayID),
+              let level = control.brightness(of: displayID)
+        else { return false }
+        let time = now()
+        return lock.withLock {
+            guard let light = backlights[monitor], light.isUnrestored, light.isSettled(at: time) else { return true }
+            return !light.isUsersOwn(level)
+        }
+    }
+
+    /// A monitor is without its own brightness, or without the dim it should have. Call it with `lock` held.
+    private var isAnythingOpen: Bool {
+        !waiting.isEmpty || backlights.values.contains(where: \.isUnrestored)
+    }
+
+    private func scheduleRetry() {
+        let isDue = lock.withLock {
+            guard !isRetryScheduled, retriesLeft > 0, isAnythingOpen else { return false }
+            isRetryScheduled = true
+            retriesLeft -= 1
+            return true
+        }
+        guard isDue else { return }
+        later(Self.retryInterval) { [weak self] in
+            self?.queue.async {
+                guard let self else { return }
+                self.lock.withLock { self.isRetryScheduled = false }
+                self.seeWhoAnswers()
+            }
+        }
+    }
+
+    /// One try. The monitor's own brightness is only forgotten once the monitor reads that brightness, or one the user picked.
+    private func restore(_ monitor: String) {
+        guard let displayID = control.displayID(of: monitor), control.isAvailable(on: displayID),
+              let level = control.brightness(of: displayID)
+        else { return }
+        let time = now()
+        let target = lock.withLock { () -> Double? in
+            // With a dim still waiting behind this pass, the monitor would be forgotten now and dimmed for good afterwards. The pass
+            // that was asked for after that dim sees to it.
+            guard var light = backlights[monitor], light.isUnrestored, light.writesUnderWay == 0 else { return nil }
+            guard !light.isSettled(at: time) || !light.isUsersOwn(level) else {
+                // The user's own brightness stays. It has to hold for a second: right after the displays wake, a monitor may read
+                // anything on its way to where Ember left it.
+                let held = light.strange.flatMap { abs($0.level - level) <= UserBrightnessRebase.driftThreshold ? $0 : nil }
+                light.strange = held ?? (level, time)
+                let hasSettled = held.map { time - $0.since >= Self.retryInterval } ?? false
+                backlights[monitor] = hasSettled ? nil : light
+                return nil
+            }
+            light.strange = nil
+            light.writesUnderWay += 1
+            backlights[monitor] = light
+            return light.rebase.baseline
+        }
+        guard let target else { return }
+        let hasTaken = control.setBrightness(target, of: displayID)
+        let reached = control.brightness(of: displayID)
+        let finished = now()
+        lock.withLock {
+            guard var light = backlights[monitor] else { return }
+            light.writesUnderWay -= 1
+            light.lastWriteAt = finished
+            light.arrived = reached ?? light.arrived
+            let isBack = hasTaken && reached.map { abs($0 - target) <= UserBrightnessRebase.driftThreshold } ?? false
+            // `applyDim` can have taken it up again in the meantime, and even let go of it once more.
+            backlights[monitor] = isBack && light.isUnrestored && light.writesUnderWay == 0 ? nil : light
+        }
+    }
+
+    // MARK: DDC/CI
+
+    private static let ddcVCPLuminance: UInt8 = 0x10
 
     /// Parses a VESA DDC/CI VCP 0x10 (Luminance) Feature Reply buffer (11+ bytes).
     /// Returns normalized brightness in `[0.0, 1.0]` when header, opcode, result code,
@@ -428,491 +634,5 @@ final class HardwareBrightnessController: @unchecked Sendable {
         let currentValue = (UInt16(bytes[8]) << 8) | UInt16(bytes[9])
         guard maxValue > 0 else { return nil }
         return min(1.0, max(0.0, Double(currentValue) / Double(maxValue)))
-    }
-
-    // MARK: - Dimming & Restore
-
-    /// Captures the display's baseline brightness on first touch, reconciles any manual
-    /// user brightness adjustments via `UserBrightnessRebase`, splits `requestedDim`
-    /// between hardware backlight and software gamma table, writes hardware asynchronously,
-    /// and returns the remaining `softwareDim` factor for `DisplayEngine`.
-    func applyDim(_ requestedDim: Double, for displayID: CGDirectDisplayID) -> Double {
-        let clampedDim = min(1.0, max(0.0, requestedDim))
-        guard supportsHardwareControl(for: displayID) else {
-            return clampedDim
-        }
-
-        let isDisplayServices = supportsDisplayServices(for: displayID)
-        let now = ProcessInfo.processInfo.systemUptime
-
-        lock.lock()
-        let hasExisting = rebaseStates[displayID] != nil
-        let pendingWrites = pendingWriteCount[displayID] ?? 0
-        let lastCompleted = lastWriteCompletedAt[displayID] ?? 0
-        let previousDim = lastRequestedDim[displayID]
-        lock.unlock()
-
-        if !hasExisting {
-            let initialBrightness: Double?
-            if isDisplayServices {
-                initialBrightness = readDisplayServicesBrightness(for: displayID)
-            } else {
-                initialBrightness = readDDCBrightness(for: displayID)
-            }
-            guard let current = initialBrightness else {
-                return clampedDim
-            }
-            let initialLinear = readCoreDisplayLinear(for: displayID)
-
-            lock.lock()
-            if rebaseStates[displayID] == nil {
-                rebaseStates[displayID] = UserBrightnessRebase(baseline: current)
-                if let initialLinear {
-                    capturedBaselineLinear[displayID] = initialLinear
-                }
-            }
-            lock.unlock()
-        } else if pendingWrites == 0 {
-            if isDisplayServices {
-                if (now - lastCompleted) >= Self.displayServicesSettleSeconds,
-                   let observed = readDisplayServicesBrightness(for: displayID)
-                {
-                    lock.lock()
-                    if var state = rebaseStates[displayID] {
-                        let rebased = state.observe(
-                            hardwareBrightness: observed,
-                            currentDim: previousDim ?? clampedDim
-                        )
-                        rebaseStates[displayID] = state
-                        if rebased {
-                            capturedBaselineLinear.removeValue(forKey: displayID)
-                        }
-                    }
-                    lock.unlock()
-                }
-            } else if (now - lastCompleted) >= Self.ddcSettleSeconds {
-                scheduleAsyncDDCRebasePoll(for: displayID, activeDim: previousDim ?? clampedDim)
-            }
-        }
-
-        lock.lock()
-        guard let state = rebaseStates[displayID] else {
-            lock.unlock()
-            return clampedDim
-        }
-        let baseline = state.baseline
-        lastRequestedDim[displayID] = clampedDim
-        lock.unlock()
-
-        let split = HardwareDimSplit.split(requestedDim: clampedDim, baselineBrightness: baseline)
-        enqueueHardwareWrite(split.hardwareBrightness, for: displayID)
-        return split.softwareDim
-    }
-
-    func restore(displayID: CGDirectDisplayID) {
-        lock.lock()
-        let saved = rebaseStates.removeValue(forKey: displayID)?.baseline
-        capturedBaselineLinear.removeValue(forKey: displayID)
-        lastRequestedDim.removeValue(forKey: displayID)
-        lock.unlock()
-
-        guard let saved, !Self.isRunningTests else { return }
-        enqueueRestoreWrite(saved, for: displayID)
-    }
-
-    func restoreAll() {
-        let savedBaselines = takeAllSavedBaselines()
-        guard !savedBaselines.isEmpty, !Self.isRunningTests else { return }
-        queue.async { [weak self] in
-            guard let self else { return }
-            for (displayID, level) in savedBaselines {
-                self.writeBrightnessNow(level, for: displayID)
-            }
-        }
-    }
-
-    /// Restores all saved hardware brightness baselines on `queue` and waits up to
-    /// `timeout` seconds so quitting never leaves a display stuck dim.
-    @discardableResult
-    func restoreAllAndWait(timeout: TimeInterval = 0.35) -> Bool {
-        let savedBaselines = takeAllSavedBaselines()
-        guard !savedBaselines.isEmpty, !Self.isRunningTests else { return true }
-
-        if DispatchQueue.getSpecific(key: queueKey) != nil {
-            for (displayID, level) in savedBaselines {
-                writeBrightnessNow(level, for: displayID)
-            }
-            return true
-        }
-
-        let clampedTimeout = max(0.0, timeout)
-        let group = DispatchGroup()
-        group.enter()
-        queue.async { [weak self] in
-            defer { group.leave() }
-            guard let self else { return }
-            for (displayID, level) in savedBaselines {
-                self.writeBrightnessNow(level, for: displayID)
-            }
-        }
-        return group.wait(timeout: .now() + clampedTimeout) == .success
-    }
-
-    private func takeAllSavedBaselines() -> [CGDirectDisplayID: Double] {
-        lock.lock()
-        let saved = rebaseStates.mapValues(\.baseline)
-        rebaseStates.removeAll()
-        capturedBaselineLinear.removeAll()
-        lastRequestedDim.removeAll()
-        lock.unlock()
-        return saved
-    }
-
-    private func scheduleAsyncDDCRebasePoll(for displayID: CGDirectDisplayID, activeDim: Double) {
-        let now = ProcessInfo.processInfo.systemUptime
-        lock.lock()
-        let lastRead = cachedDDCReadings[displayID]?.timestamp ?? 0
-        guard !ddcPollInFlight.contains(displayID),
-              (now - lastRead) >= Self.ddcPollIntervalSeconds
-        else {
-            lock.unlock()
-            return
-        }
-        ddcPollInFlight.insert(displayID)
-        lock.unlock()
-
-        queue.async { [weak self] in
-            guard let self else { return }
-            let observed = self.readDDCBrightnessBlocking(for: displayID)
-            self.lock.lock()
-            self.ddcPollInFlight.remove(displayID)
-            if let observed,
-               (self.pendingWriteCount[displayID] ?? 0) == 0,
-               var state = self.rebaseStates[displayID]
-            {
-                let dim = self.lastRequestedDim[displayID] ?? activeDim
-                let rebased = state.observe(hardwareBrightness: observed, currentDim: dim)
-                self.rebaseStates[displayID] = state
-                if rebased {
-                    self.capturedBaselineLinear.removeValue(forKey: displayID)
-                }
-            }
-            self.lock.unlock()
-        }
-    }
-
-    private func enqueueHardwareWrite(_ brightness: Double, for displayID: CGDirectDisplayID) {
-        let clamped = min(1.0, max(0.0, brightness))
-        lock.lock()
-        if let previous = rebaseStates[displayID]?.lastWrittenHardware,
-           abs(previous - clamped) < 0.002
-        {
-            lock.unlock()
-            return
-        }
-        rebaseStates[displayID]?.recordWrite(clamped)
-        pendingWriteCount[displayID, default: 0] += 1
-        lock.unlock()
-
-        queue.async { [weak self] in
-            guard let self else { return }
-            self.writeBrightnessNow(clamped, for: displayID)
-            let finishedAt = ProcessInfo.processInfo.systemUptime
-            self.lock.lock()
-            self.pendingWriteCount[displayID] = max(0, (self.pendingWriteCount[displayID] ?? 1) - 1)
-            self.lastWriteCompletedAt[displayID] = finishedAt
-            self.lock.unlock()
-        }
-    }
-
-    private func enqueueRestoreWrite(_ brightness: Double, for displayID: CGDirectDisplayID) {
-        let clamped = min(1.0, max(0.0, brightness))
-        lock.lock()
-        pendingWriteCount[displayID, default: 0] += 1
-        lock.unlock()
-
-        queue.async { [weak self] in
-            guard let self else { return }
-            self.writeBrightnessNow(clamped, for: displayID)
-            let finishedAt = ProcessInfo.processInfo.systemUptime
-            self.lock.lock()
-            self.pendingWriteCount[displayID] = max(0, (self.pendingWriteCount[displayID] ?? 1) - 1)
-            self.lastWriteCompletedAt[displayID] = finishedAt
-            self.lock.unlock()
-        }
-    }
-
-    private func writeBrightnessNow(_ brightness: Double, for displayID: CGDirectDisplayID) {
-        let clamped = min(1.0, max(0.0, brightness))
-        if let setBrightnessFn, supportsDisplayServices(for: displayID) {
-            _ = setBrightnessFn(displayID, Float(clamped))
-            return
-        }
-        _ = writeDDCBrightness(clamped, for: displayID)
-    }
-
-    // MARK: - DisplayServices / CoreDisplay Helpers
-
-    private func readCoreDisplayLinear(for displayID: CGDirectDisplayID) -> Double? {
-        guard let getLinearBrightnessFn else { return nil }
-        let linear = getLinearBrightnessFn(displayID)
-        guard linear.isFinite, linear >= 0 else { return nil }
-        return min(1.0, max(0.0, linear))
-    }
-
-    private func readDisplayServicesBrightness(for displayID: CGDirectDisplayID) -> Double? {
-        guard let getBrightnessFn else { return nil }
-        var level: Float = 0
-        guard getBrightnessFn(displayID, &level) == 0, level.isFinite else { return nil }
-        return min(1.0, max(0.0, Double(level)))
-    }
-
-    private func supportsDisplayServices(for displayID: CGDirectDisplayID) -> Bool {
-        guard getBrightnessFn != nil, setBrightnessFn != nil else { return false }
-        if let canChangeBrightnessFn {
-            return canChangeBrightnessFn(displayID)
-        }
-        var level: Float = 0
-        return getBrightnessFn?(displayID, &level) == 0
-    }
-
-    // MARK: - DDC/CI VCP 0x10 via Cached IOAVService
-
-    private func supportsDDC(for displayID: CGDirectDisplayID) -> Bool {
-        guard CGDisplayIsBuiltin(displayID) == 0,
-              avServiceCreateFn != nil,
-              avServiceWriteI2CFn != nil
-        else {
-            return false
-        }
-        return cachedExternalAVService(for: displayID) != nil
-    }
-
-    /// Reads VCP 0x10 (Luminance) synchronously with bounded retry/backoff.
-    /// Must only run off the main thread.
-    private func readDDCBrightnessBlocking(for displayID: CGDirectDisplayID) -> Double? {
-        guard !Thread.isMainThread,
-              CGDisplayIsBuiltin(displayID) == 0,
-              let writeI2C = avServiceWriteI2CFn,
-              let readI2C = avServiceReadI2CFn
-        else {
-            return nil
-        }
-
-        var request: [UInt8] = [0x82, 0x01, Self.ddcVCPLuminance, 0x00]
-        var checksum = UInt8((Self.ddcI2CAddress << 1) & 0xFF) ^ UInt8(Self.ddcDataAddress & 0xFF)
-        for index in 0 ..< 3 {
-            checksum ^= request[index]
-        }
-        request[3] = checksum
-
-        // Three attempts with 40ms / 60ms / 80ms wait intervals per VESA DDC/CI timing.
-        let waitMicros: [useconds_t] = [40_000, 60_000, 80_000]
-        for (attempt, delay) in waitMicros.enumerated() {
-            guard let avService = cachedExternalAVService(for: displayID) else {
-                return nil
-            }
-
-            var reqCopy = request
-            let writeResult = reqCopy.withUnsafeMutableBytes { buffer -> IOReturn in
-                guard let base = buffer.baseAddress else { return kIOReturnBadArgument }
-                return writeI2C(avService, Self.ddcI2CAddress, Self.ddcDataAddress, base, UInt32(buffer.count))
-            }
-            if writeResult != kIOReturnSuccess {
-                if Self.isStaleAVServiceError(writeResult) {
-                    invalidateCache(for: displayID)
-                }
-                if attempt + 1 < waitMicros.count {
-                    usleep(delay / 2)
-                }
-                continue
-            }
-
-            usleep(delay)
-
-            var reply = [UInt8](repeating: 0, count: 12)
-            let readResult = reply.withUnsafeMutableBytes { buffer -> IOReturn in
-                guard let base = buffer.baseAddress else { return kIOReturnBadArgument }
-                return readI2C(avService, Self.ddcI2CAddress, 0x00, base, UInt32(buffer.count))
-            }
-            if readResult != kIOReturnSuccess {
-                if Self.isStaleAVServiceError(readResult) {
-                    invalidateCache(for: displayID)
-                }
-                if attempt + 1 < waitMicros.count {
-                    usleep(delay / 2)
-                }
-                continue
-            }
-
-            if let normalized = Self.parseDDCVCP10Reply(reply) {
-                let now = ProcessInfo.processInfo.systemUptime
-                lock.lock()
-                cachedDDCReadings[displayID] = (value: normalized, timestamp: now)
-                lock.unlock()
-                return normalized
-            }
-
-            if attempt + 1 < waitMicros.count {
-                usleep(delay / 2)
-            }
-        }
-        return nil
-    }
-
-    /// Writes VCP 0x10 (Luminance, 0...100) to an external display via cached Apple Silicon DCPAVServiceProxy.
-    private func writeDDCBrightness(_ normalized: Double, for displayID: CGDirectDisplayID) -> Bool {
-        guard CGDisplayIsBuiltin(displayID) == 0,
-              let writeI2C = avServiceWriteI2CFn,
-              let avService = cachedExternalAVService(for: displayID)
-        else {
-            return false
-        }
-
-        let clamped = min(1.0, max(0.0, normalized))
-        let value = UInt16((clamped * 100.0).rounded())
-        let highByte = UInt8((value >> 8) & 0xFF)
-        let lowByte = UInt8(value & 0xFF)
-
-        var packet: [UInt8] = [0x84, 0x03, Self.ddcVCPLuminance, highByte, lowByte, 0x00]
-        var checksum = UInt8((Self.ddcI2CAddress << 1) & 0xFF) ^ UInt8(Self.ddcDataAddress & 0xFF)
-        for index in 0 ..< 5 {
-            checksum ^= packet[index]
-        }
-        packet[5] = checksum
-
-        let result = packet.withUnsafeMutableBytes { buffer -> IOReturn in
-            guard let base = buffer.baseAddress else { return kIOReturnBadArgument }
-            return writeI2C(avService, Self.ddcI2CAddress, Self.ddcDataAddress, base, UInt32(buffer.count))
-        }
-        if result == kIOReturnSuccess {
-            let now = ProcessInfo.processInfo.systemUptime
-            lock.lock()
-            cachedDDCReadings[displayID] = (value: clamped, timestamp: now)
-            lock.unlock()
-            return true
-        }
-        if Self.isStaleAVServiceError(result) {
-            invalidateCache(for: displayID)
-        }
-        return false
-    }
-
-    private static func isStaleAVServiceError(_ code: IOReturn) -> Bool {
-        code == kIOReturnNotAttached
-            || code == kIOReturnNoDevice
-            || code == kIOReturnOffline
-            || code == kIOReturnNotReady
-    }
-
-    /// Returns a cached `DCPAVServiceProxy` `CFTypeRef` for `displayID`, performing an
-    /// `IORegistry` lookup only on a cache miss (invalidated on display reconfiguration).
-    private func cachedExternalAVService(for displayID: CGDirectDisplayID) -> CFTypeRef? {
-        lock.lock()
-        if let cachedEntry = cachedAVServices[displayID] {
-            lock.unlock()
-            return cachedEntry
-        }
-        lock.unlock()
-
-        let discovered = findExternalAVService(for: displayID)
-
-        lock.lock()
-        cachedAVServices[displayID] = discovered
-        lock.unlock()
-        return discovered
-    }
-
-    /// Matches an external `CGDirectDisplayID` to its specific Apple Silicon `DCPAVServiceProxy`
-    /// using EDID ProductAttributes (VendorID / ProductID / SerialNumber), falling back to
-    /// external display index order when multi-monitor attributes are unavailable.
-    private func findExternalAVService(for displayID: CGDirectDisplayID) -> CFTypeRef? {
-        guard let createService = avServiceCreateFn, let matching = IOServiceMatching("DCPAVServiceProxy") else { return nil }
-
-        var iterator: io_iterator_t = 0
-        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS else {
-            return nil
-        }
-        defer { IOObjectRelease(iterator) }
-
-        let targetVendor = CGDisplayVendorNumber(displayID)
-        let targetModel = CGDisplayModelNumber(displayID)
-        let targetSerial = CGDisplaySerialNumber(displayID)
-
-        var externalServices: [CFTypeRef] = []
-
-        while true {
-            let service = IOIteratorNext(iterator)
-            if service == 0 {
-                break
-            }
-            defer { IOObjectRelease(service) }
-
-            guard let locationProp = IORegistryEntryCreateCFProperty(
-                service,
-                "Location" as CFString,
-                kCFAllocatorDefault,
-                0
-            )?.takeRetainedValue() as? String, locationProp == "External" else {
-                continue
-            }
-
-            guard let avService = createService(kCFAllocatorDefault, service)?.takeRetainedValue() else {
-                continue
-            }
-
-            if Self.serviceMatchesDisplay(
-                service: service,
-                vendor: targetVendor,
-                model: targetModel,
-                serial: targetSerial
-            ) {
-                return avService
-            }
-            externalServices.append(avService)
-        }
-
-        // Deterministic fallback for multi-monitor setups without ProductAttributes:
-        // map by position among active external displays.
-        guard !externalServices.isEmpty else { return nil }
-        var count: UInt32 = 0
-        if CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 {
-            var active = [CGDirectDisplayID](repeating: 0, count: Int(count))
-            if CGGetActiveDisplayList(count, &active, &count) == .success {
-                let externals = active.prefix(Int(count)).filter { CGDisplayIsBuiltin($0) == 0 }
-                if let idx = externals.firstIndex(of: displayID), idx < externalServices.count {
-                    return externalServices[idx]
-                }
-            }
-        }
-        return externalServices.first
-    }
-
-    private static func serviceMatchesDisplay(
-        service: io_service_t,
-        vendor: UInt32,
-        model: UInt32,
-        serial: UInt32
-    ) -> Bool {
-        guard let attrs = IORegistryEntrySearchCFProperty(
-            service,
-            kIOServicePlane,
-            "DisplayAttributes" as CFString,
-            kCFAllocatorDefault,
-            IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)
-        ) as? [String: Any],
-            let productAttrs = attrs["ProductAttributes"] as? [String: Any]
-        else {
-            return false
-        }
-        let propProduct = (productAttrs["ProductID"] as? NSNumber)?.uint32Value
-        let propSerial = (productAttrs["SerialNumber"] as? NSNumber)?.uint32Value
-        if let propProduct, propProduct == model {
-            if serial == 0 || propSerial == nil || propSerial == serial {
-                return true
-            }
-        }
-        _ = vendor
-        return false
     }
 }

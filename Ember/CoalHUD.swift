@@ -232,6 +232,7 @@ struct CoalHUDView: View {
         )
         .scaleEffect(reduceMotion ? 1 : (state.shown ? 1 : 0.97))
         .offset(y: reduceMotion ? 0 : (state.shown ? 0 : 4))
+        .preferredColorScheme(.dark)
     }
 }
 
@@ -244,10 +245,11 @@ private struct ProgressHairline: View {
 
     var body: some View {
         GeometryReader { proxy in
+            let bar = Capsule(style: .circular)
             ZStack(alignment: .leading) {
-                Capsule()
+                bar
                     .fill(Theme.steel)
-                Capsule()
+                bar
                     .fill(Theme.ember)
                     .frame(width: max(2, proxy.size.width * clamped))
             }

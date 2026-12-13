@@ -569,7 +569,10 @@ extension CircadianLedger {
     ///
     /// `habit` is the schedule before any travel shift: `travel` shifts it here. `advance` takes the shifted one. During a
     /// trip pass the weekday schedule all week, or the plan's goal moves at the weekend.
-    func summary(at now: Date, habit: LightHabit, travel: TravelShiftPlan?) -> CircadianSummary {
+    ///
+    /// For a date no calendar can work with, NaN included, everything is as of the last tick.
+    func summary(at date: Date, habit: LightHabit, travel: TravelShiftPlan?) -> CircadianSummary {
+        let now = Self.usableDates.contains(date) ? date : twin.timestamp
         func shifted(on date: Date) -> LightHabit {
             guard let travel else { return habit }
             let times = travel.adjustedTimes(on: date, wake: habit.wake, bed: habit.bed, calendar: habit.calendar)

@@ -266,10 +266,16 @@ enum ColorScience {
         m20: -0.0085287, m21: 0.0400428, m22: 0.9684867
     )
 
+    /// Daylight for a color temperature that isn't a number. `min` and `max` let NaN through, every gain made from it came out
+    /// 0, and the screen went black.
+    static func usable(_ kelvin: Double) -> Double {
+        kelvin.isFinite ? kelvin : Schedule.dayKelvin
+    }
+
     /// Kim/Kang (2002) cubic spline approximation of the CIE 1931 Planckian locus
     /// across 1667K–25000K, smoothly extended in mired space down to 1000K.
     static func planckianChromaticity(kelvin: Double) -> (x: Double, y: Double) {
-        let clamped = min(max(kelvin, 1000.0), 25000.0)
+        let clamped = min(max(usable(kelvin), 1000.0), 25000.0)
         if clamped < 1667.0 {
             let low = (x: 0.6528, y: 0.3445)
             let anchor = kimKangPlanckian(kelvin: 1667.0)
@@ -432,7 +438,7 @@ final class PrimaryOptics: Sendable {
 
     /// Linear-light Bradford gains, with the strongest channel at 1.
     func linearGains(kelvin: Double) -> RGBGains {
-        if abs(kelvin - Schedule.dayKelvin) < 1e-6 {
+        if abs(ColorScience.usable(kelvin) - Schedule.dayKelvin) < 1e-6 {
             return RGBGains(r: 1, g: 1, b: 1)
         }
         let rgb = planckianToRGB * ColorScience.planckianXYZ(kelvin: kelvin)

@@ -663,6 +663,7 @@ enum CircadianTwin {
 
     /// Computes recommended Morning EDR Phototherapy boost intensity (0...1)
     /// when the user is in the morning phase-advance window and ambient light is below 250 m-EDI lux.
+    /// The body clock's advance zone opens an hour or more before the wake time. Until then it is night, and the screen stays dark.
     static func morningDawnBoostIntensity(
         twin: CircadianTwinState,
         phase: Phase,
@@ -670,7 +671,9 @@ enum CircadianTwin {
         edrHeadroom: Double,
         enabled: Bool
     ) -> Double {
-        guard enabled, edrHeadroom > 1.05, phase == .morning || twin.prcZone == .phaseAdvance else {
+        guard enabled, edrHeadroom > 1.05,
+              phase == .morning || (phase == .day && twin.prcZone == .phaseAdvance)
+        else {
             return 0.0
         }
         // If room already has >= 250 m-EDI lux (e.g. sunlit window), no artificial boost needed.
@@ -809,7 +812,10 @@ enum PhotonKernel {
                     enabled: input.ambientFusionEnabled
                 )
             }
-            screenTarget = nudged(input.contextOverride.target ?? roomTarget, by: input)
+            let look = input.contextOverride.target ?? roomTarget
+            // An app set to true color keeps it. The nudges are for the schedule's light.
+            let isTrueColorApp = input.contextOverride != .none && DisplayEngine.isNeutral(look)
+            screenTarget = isTrueColorApp ? .neutral : nudged(look, by: input)
             roomTarget = nudged(roomTarget, by: input)
         }
         let surroundTarget = darkened(screenTarget, by: input)
@@ -914,7 +920,8 @@ enum PhotonKernel {
                 kelvin: roomTarget.kelvin,
                 dim: roomTarget.dim,
                 phase: lightState.phase,
-                darkroom: running && input.darkroomEnabled
+                // As on the screen: by day there is no tint to turn red, and the lamps stay white.
+                darkroom: running && input.darkroomEnabled && !DisplayEngine.isNeutral(roomTarget)
             ),
             surroundTarget: surroundTarget
         )

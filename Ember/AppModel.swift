@@ -14,6 +14,12 @@ final class AppModel: ObservableObject {
                 nightUntil = nil
             }
             tick()
+            if enabled {
+                catchUpLamps()
+            } else {
+                // Not before the tick: it ends a dial preview, and the lamps get their own light back.
+                roomSync.cancelRetries()
+            }
         }
     }
 
@@ -225,6 +231,8 @@ final class AppModel: ObservableObject {
         : { DisplayEngine.apply($0, perDisplay: $1) }
     lazy var sendToLamps: (RoomLightCommand, _ immediate: Bool) -> Void = { [roomSync] in roomSync.sync($0, immediate: $1) }
     var writeStatus: (CommandBridge.StatusSnapshot) -> Void = { CommandBridge.writeStatus($0) }
+    var edrHeadroom: (_ pinned: Set<CGDirectDisplayID>) -> Double = { DawnBoostEngine.currentEDRHeadroom(pinned: $0) }
+    var retryBrightness: () -> Void = { HardwareBrightnessController.shared.retryRestores() }
     var showNote: (HUDMessage, TimeInterval) -> Void = { CoalHUD.shared.show($0, duration: $1) }
     var terminate: () -> Void = { NSApp.terminate(nil) }
 
@@ -268,7 +276,8 @@ final class AppModel: ObservableObject {
         defaults: UserDefaults = .standard,
         licenseLocked: Bool = true,
         clock: @escaping () -> Date = { Date() },
-        ledgerStore: CircadianLedgerStore = .standard
+        ledgerStore: CircadianLedgerStore = .standard,
+        roomSync: RoomLightSync? = nil
     ) {
         self.defaults = defaults
         self.licenseLocked = licenseLocked
@@ -279,7 +288,7 @@ final class AppModel: ObservableObject {
         displayManager = DisplayManager(defaults: defaults)
         ambientSensor = AmbientLightSensor()
         photonSampler = ScreenPhotonSampler()
-        roomSync = RoomLightSync(defaults: defaults)
+        self.roomSync = roomSync ?? RoomLightSync(defaults: defaults)
         contextMonitor = ContextMonitor(defaults: defaults)
         rhythm = CircadianRhythm(defaults: defaults)
         hotkeys = GlobalHotkeys(defaults: defaults)
@@ -398,7 +407,7 @@ final class AppModel: ObservableObject {
         observe(NotificationCenter.default, NSApplication.didChangeScreenParametersNotification) { [weak self] in
             self?.screenParametersChanged()
         }
-        observe(NotificationCenter.default, .NSSystemClockDidChange) { [weak self] in self?.tick() }
+        observe(NotificationCenter.default, .NSSystemClockDidChange) { [weak self] in self?.clockChanged() }
         observe(NotificationCenter.default, .NSSystemTimeZoneDidChange) { [weak self] in
             self?.rhythm.checkTimezoneJump()
             self?.tick()
@@ -473,9 +482,7 @@ final class AppModel: ObservableObject {
             toggleDarkroom()
         case .toggleNightNow:
             if nightUntil == nil {
-                if nightNow() {
-                    CoalHUD.shared.show(HUDMessage(title: "NIGHT LIGHT", subtitle: "Until \(wake.label)", lit: true))
-                }
+                startNightNow()
             } else {
                 endNightNow()
                 CoalHUD.shared.show(HUDMessage(title: "SCHEDULED", subtitle: state.phase.title, lit: true))
@@ -494,7 +501,7 @@ final class AppModel: ObservableObject {
         if darkroomEnabled {
             CoalHUD.shared.show(HUDMessage(title: "DARKROOM", subtitle: "Pure red · zero green/blue", lit: true))
         } else {
-            CoalHUD.shared.show(HUDMessage(title: "DARKROOM OFF", subtitle: "\(Int(state.kelvin.rounded())) K", lit: isActive))
+            showNote(HUDMessage(title: "DARKROOM OFF", subtitle: ControlFormat.kelvin(state.kelvin), lit: isActive), 1.4)
         }
     }
 
@@ -517,12 +524,12 @@ final class AppModel: ObservableObject {
         tick()
         let effectiveK = min(Schedule.dayKelvin, max(1200, state.kelvin + manualKelvinOffset))
         let progress = min(1, max(0, (Schedule.dayKelvin - effectiveK) / (Schedule.dayKelvin - 1200)))
-        CoalHUD.shared.show(HUDMessage(
-            title: "\(Int(effectiveK.rounded())) K",
-            subtitle: manualKelvinOffset == 0 ? "Scheduled" : String(format: "%+.0f K offset", manualKelvinOffset),
+        showNote(HUDMessage(
+            title: ControlFormat.kelvin(effectiveK),
+            subtitle: manualKelvinOffset == 0 ? "Scheduled" : "\(ControlFormat.kelvinOffset(manualKelvinOffset)) offset",
             lit: true,
             progress: progress
-        ))
+        ), 1.4)
     }
 
     func nudgeDim(delta: Double) {
@@ -559,8 +566,7 @@ final class AppModel: ObservableObject {
             resume()
             CoalHUD.shared.show(HUDMessage(title: "RESUMED", subtitle: state.phase.title, lit: true))
         case .nightNow:
-            _ = nightNow()
-            CoalHUD.shared.show(HUDMessage(title: "NIGHT LIGHT", subtitle: "Until \(wake.label)", lit: true))
+            startNightNow()
         case .endNightNow:
             endNightNow()
             CoalHUD.shared.show(HUDMessage(title: "SCHEDULED", subtitle: state.phase.title, lit: true))
@@ -569,7 +575,9 @@ final class AppModel: ObservableObject {
             CoalHUD.shared.show(HUDMessage(title: on ? "EMBER ON" : "EMBER OFF", lit: on))
         case let .setStrength(newStrength):
             strength = newStrength
-            CoalHUD.shared.show(HUDMessage(title: newStrength.label.uppercased(), subtitle: "\(Int(newStrength.nightKelvin)) K", lit: true))
+            showNote(HUDMessage(
+                title: newStrength.label.uppercased(), subtitle: ControlFormat.kelvin(newStrength.nightKelvin), lit: true
+            ), 1.4)
         case let .setDarkroom(flag):
             if let flag {
                 darkroomEnabled = flag
@@ -740,30 +748,46 @@ final class AppModel: ObservableObject {
         setPeekingTrueColor(false)
         endBreath()
         leavePlan()
-        // The tint and the lowered backlight stay. macOS says this just as the panels go dark, and by then a monitor on DDC may not
-        // take its own brightness back anymore. Ember would have forgotten that one and take the lowered one for the user's.
+        // The tint and the lowered backlight stay. macOS says this just as the panels go dark, and by then a monitor may not take its
+        // own brightness back anymore. At night it would also wake up bright.
         fader.cancel()
         timer?.invalidate()
         timer = nil
+        roomSync.cancelRetries()
         closeLedger()
         if !Self.isRunningTests {
             ambientSensor.stop()
             photonSampler.stop()
             OpticalApertureOverlay.shared.hideAll()
-            DawnBoostEngine.shared.stop()
+            // A fade would run on a clock that stops with the display, and leave the halo up for when it wakes.
+            DawnBoostEngine.shared.stop(animated: false)
         }
     }
 
     func wakeDisplays() {
         screensAsleep = false
         screenWoke = true
+        retryBrightness()
         if !Self.isRunningTests {
             ambientSensor.start()
             if thermostatEnabled {
                 photonSampler.start()
             }
             location.refresh()
+            // A monitor is without its brightness control for a moment now, and macOS doesn't always say when it is back.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                self?.displayManager.refreshDisplays()
+            }
         }
+        tick()
+        catchUpLamps()
+    }
+
+    /// A timer counts down the time that was left when it was set. After the clock has moved it still has the right date on it, and goes
+    /// off that much too late or too early.
+    func clockChanged() {
+        timer?.invalidate()
+        timer = nil
         tick()
     }
 
@@ -781,6 +805,13 @@ final class AppModel: ObservableObject {
         nightUntil = until
         tick()
         return true
+    }
+
+    /// With a note on screen, but only when night light is really on.
+    private func startNightNow() {
+        if nightNow(now: clock()) {
+            showNote(HUDMessage(title: "NIGHT LIGHT", subtitle: "Until \(wake.label)", lit: true), 1.4)
+        }
     }
 
     func endNightNow() {
@@ -890,12 +921,19 @@ final class AppModel: ObservableObject {
             return
         }
         showPreview(next)
-        syncRoom(RoomLightCommand(kelvin: next.kelvin, dim: next.dim, phase: next.phase, darkroom: darkroomEnabled))
+        syncRoom(RoomLightCommand(
+            kelvin: next.kelvin,
+            dim: next.dim,
+            phase: next.phase,
+            darkroom: darkroomEnabled && !DisplayEngine.isNeutral(DisplayEngine.Target(next))
+        ))
     }
 
     /// Puts `state` on every display, with Darkroom's red and each display's own pin and offsets.
     private func showPreview(_ state: LightState) {
         leavePlan()
+        // The halo is for this morning, and the preview can be of tonight.
+        DawnBoostEngine.shared.stop()
         configureEngine()
         var target = DisplayEngine.Target(state)
         if darkroomEnabled, !DisplayEngine.isNeutral(target) {
@@ -1005,9 +1043,10 @@ final class AppModel: ObservableObject {
             darkroom: plan.surroundTarget.darkroomMix > 0,
             displayIDs: veiled,
             loupeActive: loupeActive,
-            loupePoint: loupeActive ? NSEvent.mouseLocation : nil
+            // With a point of its own the loupe would stay there until the next tick.
+            loupePoint: nil
         )
-        DawnBoostEngine.shared.update(intensity: plan.dawnBoostIntensity)
+        DawnBoostEngine.shared.update(intensity: plan.dawnBoostIntensity, pinned: pinnedDisplayIDs)
         contextMonitor.applySyncedAppearance(for: state.phase)
         writeStatusSnapshot()
     }
@@ -1092,6 +1131,8 @@ final class AppModel: ObservableObject {
             // The light since the last tick goes in first, so the plan starts from the body clock as it is now.
             ledger.advance(to: now, holding: nil, habit: habit)
         }
+        // Before the plan, which goes by the light this trip asks for. The last summary can be from before the Mac slept.
+        refreshSummary(now: now)
         updateBypassedDisplays(frontmost: app)
         let plan = PhotonKernel.evaluate(kernelInputs(now: now))
         publish(plan)
@@ -1099,7 +1140,6 @@ final class AppModel: ObservableObject {
             ledger.advance(to: now, holding: lightSample(plan, now: now, habit: habit), habit: habit)
             ledgerStore.save(ledger)
         }
-        refreshSummary(now: now)
         return plan
     }
 
@@ -1126,6 +1166,10 @@ final class AppModel: ObservableObject {
         }.map(\.id))
     }
 
+    private var pinnedDisplayIDs: Set<CGDirectDisplayID> {
+        Set(displayManager.displays.filter(\.override.pinnedTrueColor).map(\.id))
+    }
+
     private func kernelInputs(now: Date) -> PhotonKernelInputs {
         PhotonKernelInputs(
             now: now,
@@ -1139,7 +1183,8 @@ final class AppModel: ObservableObject {
             hardwareDimmingEnabled: hardwareDimmingEnabled,
             thermostatEnabled: thermostatEnabled,
             ambientFusionEnabled: ambientFusionEnabled,
-            dawnBoostEnabled: dawnBoostEnabled,
+            // On a trip the morning can be the very light to stay out of.
+            dawnBoostEnabled: dawnBoostEnabled && circadianSummary.prescription?.avoid.contains(now) != true,
             perDisplayBypassEnabled: perDisplayBypassEnabled,
             colorAppActive: colorAppName != nil,
             colorBypassDisplayID: nil,
@@ -1154,7 +1199,7 @@ final class AppModel: ObservableObject {
             manualDimOffset: manualDimOffset,
             roomSample: ambientSensor.spectralSample,
             twin: ledger.twin,
-            edrHeadroom: DawnBoostEngine.currentEDRHeadroom(),
+            edrHeadroom: edrHeadroom(pinnedDisplayIDs),
             displays: displayManager.displays.map { display in
                 PhotonDisplayInput(
                     id: display.id,
@@ -1209,7 +1254,9 @@ final class AppModel: ObservableObject {
             inputs.displays = []
             lamps = PhotonKernel.evaluate(inputs).roomCommand
         }
-        lamps.darkroom = lamps.darkroom || activeContextOverride.isDarkroom
+        // Like the switch, the profile only turns a tint red.
+        let hasTint = !DisplayEngine.isNeutral(DisplayEngine.Target(kelvin: lamps.kelvin, dim: lamps.dim))
+        lamps.darkroom = lamps.darkroom || (activeContextOverride.isDarkroom && hasTint)
         return lamps
     }
 
@@ -1218,6 +1265,14 @@ final class AppModel: ObservableObject {
         lastRoomCommand = command
         // There is no later to wait for when Ember quits.
         sendToLamps(command, quitting)
+    }
+
+    /// A lamp that Ember gave up on, for good or when it was turned off or the displays went to sleep, gets the last command after
+    /// all.
+    private func catchUpLamps() {
+        if enabled, isSetUp {
+            roomSync.catchUp()
+        }
     }
 
     // MARK: - Ledger
@@ -1453,20 +1508,15 @@ final class AppModel: ObservableObject {
         fader.snap(shown, perDisplay: fader.shownPerDisplay)
     }
 
-    /// The displays as `DisplayEngine` knows them, without what the user or Ember set on them.
     private var panels: [ManagedDisplay] {
-        displayManager.displays.map { display in
-            var panel = display
-            panel.override = DisplayProfileOverride()
-            panel.isColorAppBypassed = false
-            return panel
-        }
+        displayManager.displays.map(\.panel)
     }
 
     /// AppKit also says this when only the HDR headroom moves: for a video, for Ember's own dawn halo, or along with the backlight
     /// Ember dims. No display changed then, and what is on its way to the screen goes on.
     func screenParametersChanged() {
         guard !quitting else { return }
+        retryBrightness()
         displayManager.refreshDisplays()
         if lastPanels != panels {
             lastPanels = panels
@@ -1639,7 +1689,13 @@ final class AppModel: ObservableObject {
         let windows = isActive && hasTint && !bypassedDisplayIDs.isEmpty ? now.addingTimeInterval(2) : nil
         // `show` lets a fade run out although the light has moved on by a hair since. This brings the rest.
         let rest = isFading ? now.addingTimeInterval(DisplayEngine.TransitionStyle.standard.duration) : nil
-        let next = [scheduled, pausedUntil, nightUntil, reading, windows, rest].compactMap { $0 }.min()
+        // The halo fades out as the morning goes on, with or without a light sensor, and comes back after Low Power Mode. On a trip
+        // it may have to wait for the end of the hours without light.
+        let avoid = isActive && dawnBoostEnabled ? circadianSummary.prescription?.avoid : nil
+        let halo = plan.dawnBoostIntensity > 0
+            ? now.addingTimeInterval(Self.readingInterval)
+            : avoid.flatMap { $0.contains(now) ? $0.end.addingTimeInterval(1) : nil }
+        let next = [scheduled, pausedUntil, nightUntil, reading, windows, rest, halo].compactMap { $0 }.min()
         if let timer, timer.isValid, let next, abs(timer.fireDate.timeIntervalSince(next)) < 0.1 {
             return
         }

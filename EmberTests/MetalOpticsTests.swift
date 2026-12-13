@@ -483,6 +483,47 @@ final class MetalOpticsTests: XCTestCase {
         XCTAssertTrue(readRGBA16FPixel(from: offTex, x: 60, y: 1).isBitExactZero)
     }
 
+    /// The halo window is above the menu bar. Whatever it draws there takes contrast away from the clock and the menus.
+    func testDawnBoostHaloStartsBelowTheMenuBar() throws {
+        guard let renderer = DawnBoostHaloRenderer() else {
+            throw XCTSkip("No Metal GPU device available in test environment")
+        }
+        let size = CGSize(width: 512, height: 320)
+        func render(menuBar: CGFloat, notch: DawnBoostNotchMetrics = .none) throws -> MTLTexture {
+            let uniforms = DawnBoostMath.makeUniforms(
+                viewportSize: size, intensity: 0.85, maxHeadroom: 3.2, opacity: 1.0, notch: notch, menuBarInset: menuBar, thicknessOverride: 18
+            )
+            XCTAssertEqual(uniforms.geometry.w, Float(menuBar))
+            return try XCTUnwrap(renderer.renderOffscreen(uniforms: uniforms, width: 512, height: 320))
+        }
+
+        let bar = try render(menuBar: 24)
+        XCTAssertTrue(readRGBA16FPixel(from: bar, x: 256, y: 12).isBitExactZero)
+        XCTAssertGreaterThan(readRGBA16FPixel(from: bar, x: 256, y: 26).b, 1.0)
+        // All of it, down to its last row and out to the Apple menu and the clock, where the light from the sides came in.
+        for y in 0 ..< 24 {
+            for x in [0, 1, 8, 60, 256, 450, 503, 510, 511] {
+                XCTAssertTrue(readRGBA16FPixel(from: bar, x: x, y: y).isBitExactZero, "(\(x), \(y))")
+            }
+        }
+        for x in [1, 60, 256, 510] {
+            XCTAssertGreaterThan(readRGBA16FPixel(from: bar, x: x, y: 24).b, 1.0, "right below it, at x = \(x)")
+        }
+        XCTAssertTrue(readRGBA16FPixel(from: bar, x: 256, y: 160).isBitExactZero)
+
+        // Where the notch is lower than the menu bar, the halo still goes around it.
+        let notched = try render(menuBar: 24, notch: DawnBoostNotchMetrics(inset: 36, width: 100, centerX: 256))
+        XCTAssertTrue(readRGBA16FPixel(from: notched, x: 256, y: 30).isBitExactZero)
+        XCTAssertGreaterThan(readRGBA16FPixel(from: notched, x: 256, y: 38).b, 1.0)
+        XCTAssertGreaterThan(readRGBA16FPixel(from: notched, x: 60, y: 26).b, 1.0)
+
+        // A menu bar that hides itself leaves the whole screen to the halo.
+        XCTAssertGreaterThan(readRGBA16FPixel(from: try render(menuBar: 0), x: 256, y: 1).b, 1.0)
+        let frame = CGRect(x: -100, y: 200, width: 1920, height: 1080)
+        XCTAssertEqual(DawnBoostMath.menuBarInset(frame: frame, visibleFrame: CGRect(x: -100, y: 270, width: 1920, height: 980)), 30)
+        XCTAssertEqual(DawnBoostMath.menuBarInset(frame: frame, visibleFrame: frame), 0)
+    }
+
     // MARK: - 4. OpticalLoupeSpring Stability & Zero Overshoot
 
     func testOpticalLoupeSpringConvergesSmoothlyWithoutOvershootOrNaN() {

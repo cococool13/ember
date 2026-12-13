@@ -22,7 +22,8 @@ final class StatusItem: NSObject {
     private var suppressToggle = false
     private var cancellables = Set<AnyCancellable>()
     private var eventMonitors: [Any] = []
-    private var scrollMonitor: Any?
+    private var scrollMonitors: [Any] = []
+    private var scroll = ScrollSteps()
 
     init(model: AppModel) {
         self.model = model
@@ -34,7 +35,7 @@ final class StatusItem: NSObject {
         item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
         refreshChrome()
         if !AppModel.isRunningTests {
-            installScrollMonitor()
+            installScrollMonitors()
         }
         model.objectWillChange
             .receive(on: RunLoop.main)
@@ -47,32 +48,43 @@ final class StatusItem: NSObject {
     }
 
     deinit {
-        if let scrollMonitor {
-            NSEvent.removeMonitor(scrollMonitor)
-        }
-        for monitor in eventMonitors {
+        for monitor in scrollMonitors + eventMonitors {
             NSEvent.removeMonitor(monitor)
         }
         NSStatusBar.system.removeStatusItem(item)
     }
 
-    private func installScrollMonitor() {
-        scrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            // Fast-path reject: zero Task allocations when scrolling anywhere outside the menu bar.
-            let mouseY = NSEvent.mouseLocation.y
-            let menuBarFloor = (NSScreen.main?.frame.maxY ?? 900) - 44
-            guard mouseY >= menuBarFloor else { return }
-            let delta = event.scrollingDeltaY
-            guard abs(delta) > 0.2 else { return }
-            let optionHeld = event.modifierFlags.contains(.option)
-            Task { @MainActor [weak self] in
-                guard let self, self.model.isActive, self.clickHitsStatusItem(event) else { return }
-                if optionHeld {
-                    self.model.nudgeDim(delta: delta > 0 ? 0.03 : -0.03)
-                } else {
-                    self.model.nudgeWarmth(deltaKelvin: delta > 0 ? 100 : -100)
-                }
+    /// Scrolling over the icon nudges the warmth, and with Option held the brightness.
+    private func installScrollMonitors() {
+        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel, handler: { [weak self] event in
+            MainActor.assumeIsolated { self?.scrolled(event) }
+        }) {
+            scrollMonitors.append(monitor)
+        }
+        // From macOS 26 on another process draws the menu bar, and the one above hears it all. Before that the icon is in a window
+        // of Ember's own, and its events never get there.
+        if #unavailable(macOS 26) {
+            if let monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel, handler: { [weak self] event in
+                MainActor.assumeIsolated { self?.scrolled(event) }
+                return event
+            }) {
+                scrollMonitors.append(monitor)
             }
+        }
+    }
+
+    private func scrolled(_ event: NSEvent) {
+        // The momentum after the fingers have left the trackpad would go on for another second.
+        guard event.momentumPhase.isEmpty, clickHitsStatusItem(event), model.isActive else { return }
+        if event.phase == .began {
+            scroll = ScrollSteps()
+        }
+        let steps = scroll.add(event.scrollingDeltaY, isInPoints: event.hasPreciseScrollingDeltas)
+        guard steps != 0 else { return }
+        if event.modifierFlags.contains(.option) {
+            model.nudgeDim(delta: 0.03 * Double(steps))
+        } else {
+            model.nudgeWarmth(deltaKelvin: 200 * Double(steps))
         }
     }
 
@@ -379,10 +391,11 @@ final class StatusItem: NSObject {
     }
 
     private func clickHitsStatusItem(_ event: NSEvent) -> Bool {
-        if event.window === item.button?.window {
+        // An event from another app has no window. Neither has a button that isn't in the menu bar, and that made them the same.
+        guard let button = item.button, let window = button.window else { return false }
+        if event.window === window {
             return true
         }
-        guard let button = item.button, let window = button.window else { return false }
         let rect = window.convertToScreen(button.convert(button.bounds, to: nil))
         return rect.insetBy(dx: -4, dy: -6).contains(NSEvent.mouseLocation)
     }
@@ -392,6 +405,28 @@ final class StatusItem: NSObject {
             NSEvent.removeMonitor(monitor)
         }
         eventMonitors.removeAll()
+    }
+}
+
+/// Turns scrolling into whole steps. A trackpad sends a hundred small events a second, and a nudge for each of them went from one
+/// end of the range to the other in a flick.
+struct ScrollSteps {
+    static let pointsPerStep = 12.0
+
+    private var travelled = 0.0
+
+    /// Positive upward. A wheel with notches sends an event for each one, which is a step: the number in it, from 0.1 up, only says
+    /// how fast it turns.
+    mutating func add(_ delta: Double, isInPoints: Bool) -> Int {
+        guard delta.isFinite, delta != 0 else { return 0 }
+        // The other way counts from the start again.
+        if (delta < 0) != (travelled < 0) {
+            travelled = 0
+        }
+        travelled += isInPoints ? delta : copysign(Self.pointsPerStep, delta)
+        let steps = travelled / Self.pointsPerStep
+        travelled.formTruncatingRemainder(dividingBy: Self.pointsPerStep)
+        return Int(min(100, max(-100, steps)))
     }
 }
 

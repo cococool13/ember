@@ -13,7 +13,7 @@ struct IntelligenceControlPane: View {
             CoalCard("True color") {
                 ControlToggle(
                     "Circular loupe",
-                    caption: "Hold ⌃⌥L for a circular loupe instead of full-screen peek",
+                    caption: "Hold ⌃⌥L for a circular loupe instead of full-screen peek.",
                     isOn: $model.loupeModeEnabled
                 )
                 ControlRule()
@@ -249,7 +249,7 @@ private struct AutomationCard: View {
             ControlRule()
             ControlToggle(
                 "Dawn boost",
-                caption: "On an XDR display, a glow brighter than white around the edge in the morning. With a light sensor, a bright room ends it.",
+                caption: "On an XDR display, a bright morning glow around the edge. With a light sensor, a bright room ends it.",
                 status: isBoosting ? "Glowing" : nil,
                 isOn: $dawnBoost
             )

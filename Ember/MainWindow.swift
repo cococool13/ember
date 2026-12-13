@@ -182,30 +182,32 @@ private struct NudgeCard: View {
 
     var body: some View {
         CoalCard("Fine-tune") {
-            ControlSlider(
-                title: "Color temperature",
-                value: Binding(
-                    get: { model.manualKelvinOffset },
-                    set: { model.handleCommand(.setManual(kelvin: model.state.kelvin + $0, dim: nil)) }
-                ),
-                range: -1200 ... 1200,
-                step: 50,
-                neutral: 0,
-                reading: ControlFormat.kelvinOffset(model.manualKelvinOffset),
-                ends: ("Warmer", "Cooler")
-            )
-            ControlSlider(
-                title: "Brightness",
-                value: Binding(
-                    get: { model.manualDimOffset },
-                    set: { model.handleCommand(.setManual(kelvin: nil, dim: model.state.dim + $0)) }
-                ),
-                range: -0.35 ... 0.35,
-                step: 0.01,
-                neutral: 0,
-                reading: ControlFormat.percentOffset(model.manualDimOffset),
-                ends: ("Dimmer", "Brighter")
-            )
+            VStack(alignment: .leading, spacing: 10) {
+                ControlSlider(
+                    title: "Color temperature",
+                    value: Binding(
+                        get: { model.manualKelvinOffset },
+                        set: { model.handleCommand(.setManual(kelvin: model.state.kelvin + $0, dim: nil)) }
+                    ),
+                    range: -1200 ... 1200,
+                    step: 50,
+                    neutral: 0,
+                    reading: ControlFormat.kelvinOffset(model.manualKelvinOffset),
+                    ends: ("Warmer", "Cooler")
+                )
+                ControlSlider(
+                    title: "Brightness",
+                    value: Binding(
+                        get: { model.manualDimOffset },
+                        set: { model.handleCommand(.setManual(kelvin: nil, dim: model.state.dim + $0)) }
+                    ),
+                    range: -0.35 ... 0.35,
+                    step: 0.01,
+                    neutral: 0,
+                    reading: ControlFormat.percentOffset(model.manualDimOffset),
+                    ends: ("Dimmer", "Brighter")
+                )
+            }
             ControlNote("Added to the schedule on every display until you reset it or quit Ember.")
         } accessory: {
             Button("Reset") { model.resetManualOverride() }

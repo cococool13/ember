@@ -18,10 +18,19 @@ struct RoomSyncControlPane: View {
 
     /// The light the lamps should have now, without waiting for the next change. While Ember is off, its last command is old.
     private func sendLight() {
+        let scheduledTarget = DisplayEngine.Target(model.state)
         let scheduled = RoomLightCommand(
-            kelvin: model.state.kelvin, dim: model.state.dim, phase: model.state.phase, darkroom: model.darkroomEnabled
+            kelvin: model.state.kelvin,
+            dim: model.state.dim,
+            phase: model.state.phase,
+            darkroom: model.darkroomEnabled && !DisplayEngine.isNeutral(scheduledTarget)
         )
-        model.roomSync.sync(model.enabled ? model.lastRoomCommand ?? scheduled : scheduled, immediate: true)
+        var command = model.enabled ? (model.lastRoomCommand ?? scheduled) : scheduled
+        let commandTarget = DisplayEngine.Target(kelvin: command.kelvin, dim: command.dim)
+        if command.darkroom, DisplayEngine.isNeutral(commandTarget) {
+            command.darkroom = false
+        }
+        model.roomSync.sync(command, immediate: true)
     }
 }
 
@@ -58,7 +67,10 @@ private struct RoomLightCard: View {
             ControlToggle(
                 "Ambient light fusion",
                 caption: "From evening to morning, eases off in a bright room and dims further in a dark one.",
-                isOn: $adapts
+                isOn: Binding(
+                    get: { isMissing ? false : adapts },
+                    set: { adapts = $0 }
+                )
             )
             .disabled(isMissing)
         }

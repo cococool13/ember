@@ -51,11 +51,12 @@ struct MenuBarView: View {
             EmberMark(lit: model.isActive).frame(width: 20, height: 20)
             Text("Ember").font(.system(size: 14, weight: .bold)).tracking(-0.2)
             Spacer()
-            Toggle("Ember", isOn: $model.enabled)
-                .toggleStyle(.switch)
-                .labelsHidden()
-                .controlSize(.small)
-                .tint(Theme.ember)
+            PanelMasterSwitch(
+                isOn: $model.enabled,
+                colors: colors,
+                isDark: inMainWindow || colorScheme == .dark
+            )
+            .disabled(model.needsOnboarding || model.licenseLocked)
         }
         .frame(minHeight: 24)
     }
@@ -74,7 +75,7 @@ struct MenuBarView: View {
                 DayDial(
                     plan: current.plan, strength: model.strength, minute: minute, phase: shown.phase,
                     active: model.isActive, lockReason: cue.lockReason, previewing: model.preview != nil,
-                    diameter: inMainWindow ? 220 : 170,
+                    diameter: inMainWindow ? 204 : 170,
                     onScrub: { scrub(to: $0) }, onEnd: { model.endScrub() }
                 )
                 // A sibling, so VoiceOver reads it apart from the dial's slider.
@@ -123,13 +124,13 @@ struct MenuBarView: View {
                 .accessibilityLabel(cue.headline)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.top, 2)
-            Text(cue.light)
-                .font(.system(size: 11))
-                .monospacedDigit()
-                .foregroundStyle(colors.quiet)
-                .accessibilityLabel(cue.light.replacingOccurrences(of: " K", with: " kelvin"))
-                .opacity(model.isActive ? 1 : 0)
-                .accessibilityHidden(!model.isActive)
+            if model.isActive {
+                Text(cue.light)
+                    .font(.system(size: 11))
+                    .monospacedDigit()
+                    .foregroundStyle(colors.quiet)
+                    .accessibilityLabel(cue.light.replacingOccurrences(of: " K", with: " kelvin"))
+            }
         }
         .lineLimit(1)
         .minimumScaleFactor(0.92)
@@ -206,6 +207,45 @@ struct MenuBarView: View {
         .font(.system(size: 12, weight: .medium))
         .foregroundStyle(colors.quiet)
         .frame(minHeight: 20)
+    }
+}
+
+/// Tactile master switch with WCAG 1.4.11 graphical contrast (>= 3.5:1 ON on both Coal and warm paper).
+private struct PanelMasterSwitch: View {
+    @Binding var isOn: Bool
+    var colors: PanelColors
+    var isDark: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+
+    private let pill = Capsule(style: .circular)
+
+    var body: some View {
+        Button {
+            isOn.toggle()
+        } label: {
+            let offTrack = isDark ? Theme.coal : colors.quiet
+            let offBorder = isDark ? Theme.ash2.opacity(0.75) : colors.quiet
+            pill
+                .fill(isOn ? Theme.ember : offTrack)
+                .overlay(pill.strokeBorder(isOn ? Theme.ember : offBorder, lineWidth: Theme.hairline))
+                .overlay(alignment: isOn ? .trailing : .leading) {
+                    Circle()
+                        .fill(Theme.ashInk)
+                        .padding(3)
+                }
+                .frame(width: 32, height: 18)
+                .opacity(isEnabled ? 1 : 0.4)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isOn)
+                .frame(minWidth: 32, minHeight: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(ControlBareStyle())
+        .accessibilityRepresentation {
+            Toggle("Ember", isOn: $isOn)
+                .toggleStyle(.switch)
+                .labelsHidden()
+        }
     }
 }
 

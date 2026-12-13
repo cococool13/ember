@@ -64,8 +64,8 @@ struct OpticalVeilUniforms: Equatable, Sendable {
     }
 
     mutating func setApertures(_ rects: [CGRect]) {
-        let valid = rects.filter { $0.width > 0 && $0.height > 0 }
-        let clampedCount = min(Self.maxApertures, valid.count)
+        let valid = ApertureMaskGeometry.largest(rects)
+        let clampedCount = valid.count
         config.x = Float(clampedCount)
 
         func encode(_ index: Int) -> SIMD4<Float> {
@@ -88,20 +88,6 @@ struct OpticalVeilUniforms: Equatable, Sendable {
         aperture6 = encode(6)
         aperture7 = encode(7)
     }
-
-    func aperture(at index: Int) -> SIMD4<Float> {
-        switch index {
-        case 0: return aperture0
-        case 1: return aperture1
-        case 2: return aperture2
-        case 3: return aperture3
-        case 4: return aperture4
-        case 5: return aperture5
-        case 6: return aperture6
-        case 7: return aperture7
-        default: return .zero
-        }
-    }
 }
 
 /// Pure, immutable configuration describing the optical surround veil on a single display.
@@ -112,7 +98,6 @@ struct SurroundConfiguration: Equatable, Sendable {
     var useBradford: Bool = true
     var cornerRadius: CGFloat = 12.0
     var featherPixels: CGFloat = 1.5
-    var loupeRadius: CGFloat = 132.0
     var compositingMode: VeilCompositingMode = .multiplyBackdrop
 
     /// Computes gamma-encoded optical gains matching `DisplayEngine` / hardware LUT transfer curves.
@@ -272,6 +257,33 @@ enum ApertureMaskGeometry {
         let containsCursor: Bool
     }
 
+    /// The windows of `pid` that get a hole, as `CGWindowListCopyWindowInfo` lists them. Up to level 3: the tool palettes of a color
+    /// app float there, and a tint on them is as wrong as one on the picture. Menus and panels above that aren't what is being worked on.
+    static func windowRects(in windows: [[String: Any]], of pid: pid_t) -> [CGRect] {
+        windows.compactMap { info in
+            guard info[kCGWindowOwnerPID as String] as? pid_t == pid,
+                  (0 ... 3).contains(info[kCGWindowLayer as String] as? Int ?? 0),
+                  info[kCGWindowAlpha as String] as? Double ?? 1.0 > 0.05,
+                  let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: bounds),
+                  rect.width >= 64,
+                  rect.height >= 64
+            else {
+                return nil
+            }
+            return rect
+        }
+    }
+
+    /// The largest ones first, and no more than the shader takes.
+    static func largest(_ rects: [CGRect]) -> [CGRect] {
+        Array(
+            rects.filter { $0.width > 0 && $0.height > 0 }
+                .sorted { $0.width * $0.height > $1.width * $1.height }
+                .prefix(OpticalVeilUniforms.maxApertures)
+        )
+    }
+
     /// Converts Quartz window bounds (origin top-left of primary screen) into local
     /// coordinates of `screenFrame` (origin bottom-left of `screenFrame`).
     static func localApertureRects(
@@ -315,16 +327,10 @@ enum ApertureMaskGeometry {
     ) -> Set<CGDirectDisplayID> {
         guard !candidates.isEmpty else { return [] }
 
+        // Their gamma tables are in true color already. Without a veil, a display where the color app has no window at the moment
+        // would go back to daylight.
         if !requestedDisplayIDs.isEmpty {
-            let scoped = candidates.filter { requestedDisplayIDs.contains($0.displayID) }
-            if hasApertureApp {
-                return Set(scoped.compactMap { candidate in
-                    (!candidate.holes.isEmpty || (loupeActive && candidate.containsCursor))
-                        ? candidate.displayID
-                        : nil
-                })
-            }
-            return Set(scoped.map(\.displayID))
+            return Set(candidates.map(\.displayID)).intersection(requestedDisplayIDs)
         }
 
         if hasApertureApp {
@@ -387,17 +393,6 @@ enum ApertureMaskGeometry {
             path.addEllipse(in: rect)
         }
         return path
-    }
-
-    /// Computes a representative optical tint color (retained for diagnostics and fallback styling).
-    static func opticalTintColor(for target: DisplayEngine.Target, darkroom: Bool) -> NSColor {
-        if darkroom || target.darkroomMix >= 0.999 {
-            return NSColor(srgbRed: 0.72, green: 0.04, blue: 0.02, alpha: min(0.68, max(0.25, 1.0 - target.dim * 0.5)))
-        }
-        let warmFrac = min(1.0, max(0.0, (Schedule.dayKelvin - target.kelvin) / (Schedule.dayKelvin - 1600.0)))
-        let dimFrac = min(1.0, max(0.0, 1.0 - target.dim))
-        let alpha = min(0.55, max(0.0, warmFrac * 0.28 + dimFrac * 0.35))
-        return NSColor(srgbRed: 0.96, green: 0.44 - 0.16 * warmFrac, blue: 0.08 * (1.0 - warmFrac), alpha: alpha)
     }
 }
 
@@ -607,11 +602,13 @@ final class OpticalApertureOverlay {
 
     private var lastActive = false
     private var lastApertureAppPID: pid_t?
-    private var lastTarget: DisplayEngine.Target = .neutral
-    private var lastDarkroom = false
+    /// The look of the veil while it is up, and on its way out.
+    private(set) var lastTarget: DisplayEngine.Target = .neutral
+    private(set) var lastDarkroom = false
     private var lastDisplayIDs: Set<CGDirectDisplayID> = []
-    private var lastLoupeActive = false
-    private var lastExplicitLoupePoint: CGPoint?
+    private(set) var lastLoupeActive = false
+    /// Nil while the loupe follows the pointer.
+    private(set) var lastExplicitLoupePoint: CGPoint?
     private var loupeRadiusPoints: CGFloat = 132.0
 
     private init() {}
@@ -625,17 +622,21 @@ final class OpticalApertureOverlay {
         loupeActive: Bool = false,
         loupePoint: CGPoint? = nil
     ) {
-        lastActive = active
+        let shouldVeil = (active || loupeActive) && (!DisplayEngine.isNeutral(target) || darkroom || target.darkroomMix >= 0.004)
+        lastActive = active && shouldVeil
         lastApertureAppPID = apertureAppPID
-        lastTarget = target
-        lastDarkroom = darkroom
         lastDisplayIDs = displayIDs
-        lastLoupeActive = loupeActive
+        lastLoupeActive = loupeActive && shouldVeil
         lastExplicitLoupePoint = loupePoint
+        if shouldVeil {
+            // A veil that has to go fades out in the look it has. In the new one, which is neutral, it would be gone with the next
+            // frame, and the screen would flash white before the gamma table has caught up.
+            lastTarget = target
+            lastDarkroom = darkroom
+        }
 
         guard !Self.isRunningTests else { return }
 
-        let shouldVeil = (active || loupeActive) && (!DisplayEngine.isNeutral(target) || darkroom || target.darkroomMix >= 0.004)
         guard shouldVeil else {
             beginFadeOutOrTearDown()
             return
@@ -666,11 +667,11 @@ final class OpticalApertureOverlay {
             screenByID[displayID] = screen
             let holes = quartzRects.isEmpty
                 ? []
-                : ApertureMaskGeometry.localApertureRects(
+                : ApertureMaskGeometry.largest(ApertureMaskGeometry.localApertureRects(
                     quartzWindowRects: quartzRects,
                     screenFrame: screen.frame,
                     primaryScreenHeight: primaryHeight
-                )
+                ))
             holesByID[displayID] = holes
             candidates.append(ApertureMaskGeometry.ScreenCandidate(
                 displayID: displayID,
@@ -828,11 +829,10 @@ final class OpticalApertureOverlay {
         let metalLayer = CAMetalLayer()
         metalLayer.device = renderer.device
         metalLayer.pixelFormat = .bgra8Unorm
-        metalLayer.colorspace = CGColorSpace(name: CGColorSpace.displayP3)
-            ?? CGColorSpace(name: CGColorSpace.sRGB)
+        // These are factors for the display's own channels, not colors. Matched to its profile they would come out as others.
+        metalLayer.colorspace = nil
         metalLayer.framebufferOnly = false
         metalLayer.maximumDrawableCount = 2
-        metalLayer.allowsNextDrawableTimeout = false
         metalLayer.presentsWithTransaction = false
         metalLayer.isOpaque = false
         metalLayer.contentsScale = scale
@@ -919,7 +919,6 @@ final class OpticalApertureOverlay {
             useBradford: true,
             cornerRadius: 12.0,
             featherPixels: 1.5,
-            loupeRadius: loupeRadiusPoints,
             compositingMode: surface.compositingMode
         )
 
@@ -941,7 +940,7 @@ final class OpticalApertureOverlay {
         )
 
         if surface.lastUniforms != uniforms {
-            // Non-blocking: allowsNextDrawableTimeout == false ensures nextDrawable() never stalls the main thread.
+            // Without a free drawable within a second this gives up, and the next update draws it.
             if let drawable = surface.metalLayer.nextDrawable(),
                renderer.render(uniforms: uniforms, to: drawable)
             {
@@ -1068,6 +1067,9 @@ final class OpticalApertureOverlay {
 
     // MARK: - Event-Driven Tracking (Zero Polling)
 
+    /// Everything that moves the pointer. While a button is down there is no `mouseMoved`, only the drag of that button.
+    static let pointerEvents: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+
     private func updateMonitors(active: Bool, trackMouseMotion: Bool) {
         guard !Self.isRunningTests else { return }
         if !active {
@@ -1135,14 +1137,14 @@ final class OpticalApertureOverlay {
 
         if trackMouseMotion {
             if globalMoveMonitor == nil {
-                globalMoveMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in
+                globalMoveMonitor = NSEvent.addGlobalMonitorForEvents(matching: Self.pointerEvents) { [weak self] _ in
                     Task { @MainActor [weak self] in
                         self?.handleCursorMovedForLoupe()
                     }
                 }
             }
             if localMoveMonitor == nil {
-                localMoveMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] event in
+                localMoveMonitor = NSEvent.addLocalMonitorForEvents(matching: Self.pointerEvents) { [weak self] event in
                     Task { @MainActor [weak self] in
                         self?.handleCursorMovedForLoupe()
                     }
@@ -1263,30 +1265,7 @@ final class OpticalApertureOverlay {
     }
 
     private static func visibleWindowRects(for pid: pid_t) -> [CGRect] {
-        guard let infoList = CGWindowListCopyWindowInfo(
-            [.optionOnScreenOnly, .excludeDesktopElements],
-            kCGNullWindowID
-        ) as? [[String: Any]] else {
-            return []
-        }
-        var rects: [CGRect] = []
-        for info in infoList {
-            guard let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t, ownerPID == pid else {
-                continue
-            }
-            let layer = info[kCGWindowLayer as String] as? Int ?? 0
-            guard layer == 0 else { continue }
-            let alpha = info[kCGWindowAlpha as String] as? Double ?? 1.0
-            guard alpha > 0.05,
-                  let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
-                  let rect = CGRect(dictionaryRepresentation: boundsDict),
-                  rect.width >= 64,
-                  rect.height >= 64
-            else {
-                continue
-            }
-            rects.append(rect)
-        }
-        return rects
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+        return ApertureMaskGeometry.windowRects(in: windows as? [[String: Any]] ?? [], of: pid)
     }
 }

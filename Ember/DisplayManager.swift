@@ -16,11 +16,21 @@ struct ManagedDisplay: Identifiable, Equatable, Sendable {
     let name: String
     let isBuiltIn: Bool
     let profileName: String
-    let supportsHardwareBrightness: Bool
+    var supportsHardwareBrightness: Bool
     let primaries: DisplayPrimaries
     var override: DisplayProfileOverride
     var isColorAppBypassed: Bool
     var frame: CGRect = .zero
+
+    /// The display as `DisplayEngine` knows it, without what the user or Ember set on it. Nor with its brightness control: that is gone
+    /// for a moment after every wake, and doesn't make it another display.
+    var panel: ManagedDisplay {
+        var panel = self
+        panel.override = DisplayProfileOverride()
+        panel.isColorAppBypassed = false
+        panel.supportsHardwareBrightness = false
+        return panel
+    }
 }
 
 @MainActor
@@ -64,7 +74,7 @@ final class DisplayManager: ObservableObject {
             guard let displayID = screen.deviceDescription[screenNumberKey] as? CGDirectDisplayID else {
                 return nil
             }
-            let uuid = Self.displayUUID(for: displayID)
+            let uuid = Self.persistentUUID(of: displayID) ?? "display-\(displayID)"
             let isBuiltIn = CGDisplayIsBuiltin(displayID) != 0
             let profileName = Self.displayProfileName(for: displayID, isBuiltIn: isBuiltIn)
             let primaries = DisplayPrimaries.fromDisplay(displayID)
@@ -203,53 +213,6 @@ final class DisplayManager: ObservableObject {
         return matched
     }
 
-    /// Finds the largest visible normal-layer window belonging to `app` and returns
-    /// the display with the greatest intersection area with that window's bounds.
-    func displayIDForFrontmostApp(_ app: NSRunningApplication?) -> CGDirectDisplayID? {
-        guard let app else { return nil }
-        let targetPID = app.processIdentifier
-
-        guard let infoList = CGWindowListCopyWindowInfo(
-            [.optionOnScreenOnly, .excludeDesktopElements],
-            kCGNullWindowID
-        ) as? [[String: Any]] else {
-            return nil
-        }
-
-        var largestBounds: CGRect?
-        var largestArea: CGFloat = 0
-
-        for info in infoList {
-            guard
-                let ownerPID = info[kCGWindowOwnerPID as String] as? Int32,
-                ownerPID == targetPID
-            else {
-                continue
-            }
-            let layer = info[kCGWindowLayer as String] as? Int ?? 0
-            guard layer == 0 else { continue }
-
-            let alpha = info[kCGWindowAlpha as String] as? Double ?? 1.0
-            guard alpha > 0.01,
-                  let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
-                  let rect = CGRect(dictionaryRepresentation: boundsDict),
-                  rect.width > 0,
-                  rect.height > 0
-            else {
-                continue
-            }
-
-            let area = rect.width * rect.height
-            if area > largestArea {
-                largestArea = area
-                largestBounds = rect
-            }
-        }
-
-        guard let windowRect = largestBounds else { return nil }
-        return Self.displayID(mostIntersecting: windowRect)
-    }
-
     /// Computes the effective display target for `displayID`, applying pin-to-true-color,
     /// per-display or global color-app bypass, and clamped per-display kelvin/dim offsets.
     func effectiveTarget(
@@ -332,13 +295,10 @@ final class DisplayManager: ObservableObject {
         return decoded
     }
 
-    private static func displayUUID(for displayID: CGDirectDisplayID) -> String {
-        if let cfUUID = CGDisplayCreateUUIDFromDisplayID(displayID)?.takeRetainedValue(),
-           let string = CFUUIDCreateString(kCFAllocatorDefault, cfUUID) as String?
-        {
-            return string
-        }
-        return "display-\(displayID)"
+    /// The same for a monitor whatever slot or port it is on. A display ID goes to another monitor when one is unplugged.
+    nonisolated static func persistentUUID(of displayID: CGDirectDisplayID) -> String? {
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(displayID)?.takeRetainedValue() else { return nil }
+        return CFUUIDCreateString(kCFAllocatorDefault, uuid) as String?
     }
 
     private static func displayProfileName(for displayID: CGDirectDisplayID, isBuiltIn: Bool) -> String {
@@ -360,22 +320,5 @@ final class DisplayManager: ObservableObject {
             let id = activeDisplays[index]
             return (id: id, bounds: CGDisplayBounds(id))
         }
-    }
-
-    private static func displayID(mostIntersecting windowRect: CGRect) -> CGDirectDisplayID? {
-        let displays = activeDisplayBounds()
-        var bestDisplay: CGDirectDisplayID?
-        var bestArea: CGFloat = 0
-
-        for display in displays {
-            let overlap = windowRect.intersection(display.bounds)
-            guard !overlap.isNull, overlap.width > 0, overlap.height > 0 else { continue }
-            let area = overlap.width * overlap.height
-            if area > bestArea {
-                bestArea = area
-                bestDisplay = display.id
-            }
-        }
-        return bestDisplay
     }
 }

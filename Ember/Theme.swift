@@ -106,15 +106,15 @@ private struct MiniPillBody<Label: View>: View {
             .padding(.vertical, 4)
             .padding(.horizontal, 10)
             .frame(minHeight: 26)
-            .contentShape(Capsule())
-            .background(Capsule().fill(Color.white.opacity(hover && !isPressed ? 0.06 : 0)))
+            .contentShape(Capsule(style: .circular))
+            .background(Capsule(style: .circular).fill(Color.white.opacity(hover && !isPressed ? 0.06 : 0)))
             .overlay(
-                Capsule().stroke(
+                Capsule(style: .circular).strokeBorder(
                     (emphasized ? Theme.ember : Theme.pillBorder).opacity(isPressed ? 0.5 : 1),
                     lineWidth: Theme.hairline
                 )
             )
-            .opacity(!enabled ? 0.4 : isPressed ? 0.7 : 1)
+            .opacity(!enabled ? 0.55 : isPressed ? 0.7 : 1)
             .onHover { hover = $0 }
     }
 }
@@ -128,7 +128,7 @@ struct RoundGlyphStyle: ButtonStyle {
             .frame(width: 22, height: 22)
             .contentShape(Circle())
             .overlay(
-                Circle().stroke(Theme.pillBorder.opacity(configuration.isPressed ? 0.5 : 1), lineWidth: Theme.hairline)
+                Circle().strokeBorder(Theme.pillBorder.opacity(configuration.isPressed ? 0.5 : 1), lineWidth: Theme.hairline)
             )
             .opacity(configuration.isPressed ? 0.7 : 1)
     }
@@ -145,7 +145,7 @@ struct EmberSwitch: View {
             isOn.toggle()
         } label: {
             ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule()
+                Capsule(style: .circular)
                     .fill(isOn ? Theme.ember : Theme.switchOff)
                     .frame(width: 30, height: 18)
                 Circle()
@@ -209,10 +209,10 @@ struct SegmentedPills<Option: Hashable>: View {
                     .padding(.horizontal, 6)
                     .frame(maxWidth: .infinity)
                     .frame(minHeight: 30)
-                    .background(Capsule().fill(selected ? Theme.graphite : .clear))
-                    .contentShape(Capsule())
+                    .background(Capsule(style: .circular).fill(selected ? Theme.graphite : .clear))
+                    .contentShape(Capsule(style: .circular))
                     .overlay(
-                        Capsule().stroke(
+                        Capsule(style: .circular).strokeBorder(
                             selected ? Theme.ember : Color.white.opacity(0.13),
                             lineWidth: Theme.hairline
                         )
@@ -252,13 +252,18 @@ struct PanelMaterial: View {
 }
 
 private struct VisualEffectSurface: NSViewRepresentable {
+    @Environment(\.colorScheme) private var colorScheme
+
     func makeNSView(context _: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.material = .popover
         view.blendingMode = .behindWindow
         view.state = .active
+        view.appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
         return view
     }
 
-    func updateNSView(_: NSVisualEffectView, context _: Context) {}
+    func updateNSView(_ view: NSVisualEffectView, context _: Context) {
+        view.appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
+    }
 }

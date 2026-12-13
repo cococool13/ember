@@ -6,7 +6,7 @@ using namespace metal;
 struct DawnBoostHaloUniforms {
     /// (emissionR, emissionG, emissionB, opacity) in extended linear Display P3 (>1.0 for EDR)
     float4 emissionAndOpacity;
-    /// (viewportWidthPts, viewportHeightPts, haloThicknessPts, cornerRadiusPts)
+    /// (viewportWidthPts, viewportHeightPts, haloThicknessPts, menuBarInsetPts)
     float4 geometry;
     /// (notchInsetPts, notchWidthPts, notchCenterXPts, skyBias)
     float4 notchAndSky;
@@ -43,14 +43,20 @@ fragment float4 dawnBoostHaloFragment(
     float width = max(u.geometry.x, 1.0f);
     float height = max(u.geometry.y, 1.0f);
     float thickness = max(u.geometry.z, 4.0f);
+    float menuBarInset = max(0.0f, u.geometry.w);
     float skyBias = clamp(u.notchAndSky.w, 0.0f, 1.0f);
 
-    // Sculpt the top bezel contour cleanly around a MacBook display notch when present.
+    // The halo sits above the menu bar window. Any light in there, from the sides too, washes out the text.
+    if (p.y < menuBarInset) {
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+
+    // Start below the menu bar, and sculpt the top contour cleanly around a MacBook display notch when present.
     float notchInset = max(0.0f, u.notchAndSky.x);
     float notchWidth = max(0.0f, u.notchAndSky.y);
     float notchCenterX = u.notchAndSky.z;
 
-    float topSurfaceY = 0.0f;
+    float topSurfaceY = menuBarInset;
     if (notchInset > 0.5f && notchWidth > 1.0f) {
         float halfNotch = 0.5f * notchWidth;
         float shoulder = clamp(notchInset * 0.55f, 8.0f, 22.0f);
@@ -58,7 +64,7 @@ fragment float4 dawnBoostHaloFragment(
         float innerEdge = max(0.0f, halfNotch - 3.0f);
         float outerEdge = innerEdge + max(shoulder, 1.0f);
         float notchMask = 1.0f - smoothstep(innerEdge, outerEdge, dx);
-        topSurfaceY = notchInset * notchMask;
+        topSurfaceY = max(menuBarInset, notchInset * notchMask);
     }
 
     // Sky-biased peripheral reach: deeper & stronger along the upper (skyward) visual field

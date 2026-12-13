@@ -15,7 +15,9 @@ struct RhythmControlPane: View {
 
     /// Precision 24-hour circadian orbit and exposure ledger instrument.
     private var circadianOrbitSlot: some View {
-        CircadianOrbitView(model: model)
+        TimelineView(.periodic(from: .now, by: 600)) { timeline in
+            CircadianOrbitView(model: model, now: timeline.date)
+        }
     }
 }
 
@@ -137,7 +139,7 @@ private struct TravelOfferCard: View {
     var body: some View {
         if let offer = TravelOffer(rhythm) {
             CoalCard("New time zone") {
-                HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("\(offer.place), \(ControlFormat.hourOffset(offer.hours))")
                             .font(.system(size: 13, weight: .medium))
@@ -145,10 +147,15 @@ private struct TravelOfferCard: View {
                             .foregroundStyle(Theme.ember)
                         ControlNote(note(for: offer))
                     }
-                    Spacer(minLength: 8)
-                    Button("Adapt") { rhythm.accept(offer) }
-                        .buttonStyle(ControlPillStyle(isPrimary: true))
-                        .accessibilityLabel("Adapt to \(offer.place)")
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        Button("Keep my times") { rhythm.dismissTravelOffer() }
+                            .buttonStyle(ControlPillStyle())
+                            .accessibilityLabel("Keep current sleep times")
+                        Button("Adapt") { rhythm.accept(offer) }
+                            .buttonStyle(ControlPillStyle(isPrimary: true))
+                            .accessibilityLabel("Adapt to \(offer.place)")
+                    }
                 }
                 .coalWell(edge: Theme.ember)
             }

@@ -15,6 +15,17 @@ struct SpatialGlareTelemetry: Equatable, Sendable {
     static let neutral = SpatialGlareTelemetry()
 }
 
+/// A display that can be captured now. The app gets them from ScreenCaptureKit; tests bring their own.
+struct CaptureSource {
+    var displayID: CGDirectDisplayID
+    /// Starts a stream and returns what ends it. `onStop` is for a stream that ends in any other way, and says whether that was the
+    /// user.
+    var start: @MainActor (
+        _ onSample: @escaping @Sendable (ScreenLuminanceSample) -> Void,
+        _ onStop: @escaping @Sendable (_ byUser: Bool) -> Void
+    ) async throws -> @MainActor () async -> Void
+}
+
 /// Samples a tiny 32×18 downsampled framebuffer via ScreenCaptureKit (~1.5 Hz, <0.2 ms GPU)
 /// to measure the real-time linear RGB and white-glare fraction emitted by each display.
 /// Strictly opt-in: only starts when the user enables the Melanopic Photon Thermostat
@@ -27,19 +38,52 @@ final class ScreenPhotonSampler: ObservableObject {
         sRGBToLinear(Double(byte) / 255.0)
     }
 
+    /// How long to wait before each new try at a display that has no stream. Right after a wake ScreenCaptureKit may not list it yet,
+    /// and while the screen is locked it lists none. The last delay goes on for as long as it takes.
+    static let retryDelays: [TimeInterval] = [1, 2, 5, 15, 30, 60]
+
     @Published private(set) var samples: [CGDirectDisplayID: ScreenLuminanceSample] = [:]
-    @Published private(set) var spatialGlare: [CGDirectDisplayID: SpatialGlareTelemetry] = [:]
     @Published private(set) var isRunning = false
-    @Published private(set) var hasPermission: Bool = CGPreflightScreenCaptureAccess()
+    @Published private(set) var hasPermission: Bool
 
-    private var streams: [CGDirectDisplayID: SCStream] = [:]
-    private var outputs: [CGDirectDisplayID: StreamOutput] = [:]
+    private final class Stream {
+        let size: CGSize
+        var hasStopped = false
+        var end: @MainActor () async -> Void = {}
+
+        init(size: CGSize) {
+            self.size = size
+        }
+    }
+
+    private let sources: @MainActor () async throws -> [CaptureSource]
+    private let isAllowed: () -> Bool
+    private let desktop: @MainActor () -> [CGDirectDisplayID: CGSize]
+    private let wait: (TimeInterval) async throws -> Void
+    /// In tests only with sources of their own.
+    private let canCapture: Bool
+    private var streams: [CGDirectDisplayID: Stream] = [:]
+    /// The displays that are to have a stream, and their sizes.
+    private var layout: [CGDirectDisplayID: CGSize] = [:]
+    /// The user has stopped these. They get a new stream with the next layout, or when the sampler starts again.
+    private var declined: Set<CGDirectDisplayID> = []
     private var configureTask: Task<Void, Never>?
-    private var configurationGeneration: UInt64 = 0
+    private var delays = retryDelays[...]
     private var screenParamsObserver: NSObjectProtocol?
-    private let sampleQueue = DispatchQueue(label: "com.cohen.ember.photon-sampler", qos: .utility)
 
-    init() {}
+    init(
+        sources: (@MainActor () async throws -> [CaptureSource])? = nil,
+        isAllowed: @escaping () -> Bool = { CGPreflightScreenCaptureAccess() },
+        desktop: (@MainActor () -> [CGDirectDisplayID: CGSize])? = nil,
+        wait: @escaping (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+    ) {
+        self.sources = sources ?? { try await ScreenPhotonSampler.capturableDisplays() }
+        self.isAllowed = isAllowed
+        self.desktop = desktop ?? { ScreenPhotonSampler.currentLayout() }
+        self.wait = wait
+        canCapture = sources != nil || !AppModel.isRunningTests
+        hasPermission = isAllowed()
+    }
 
     deinit {
         configureTask?.cancel()
@@ -49,58 +93,62 @@ final class ScreenPhotonSampler: ObservableObject {
     }
 
     func requestPermissionAndStart() {
-        guard !AppModel.isRunningTests else { return }
-        if !CGPreflightScreenCaptureAccess() {
+        guard canCapture else { return }
+        if !isAllowed() {
             _ = CGRequestScreenCaptureAccess()
         }
-        hasPermission = CGPreflightScreenCaptureAccess()
-        if hasPermission {
-            start()
-        }
+        start()
     }
 
     func start() {
-        guard !AppModel.isRunningTests, !isRunning else { return }
-        hasPermission = CGPreflightScreenCaptureAccess()
+        guard canCapture, !isRunning else { return }
+        hasPermission = isAllowed()
         guard hasPermission else { return }
         isRunning = true
         installDisplayObserverIfNeeded()
-        scheduleConfigureStreams()
+        displaysChanged()
     }
 
-    /// Rebuilds ScreenCaptureKit capture streams cleanly after display hot-plug,
-    /// mirroring, or resolution parameter changes.
-    func reconfigureStreams() {
-        guard !AppModel.isRunningTests, isRunning else { return }
-        scheduleConfigureStreams()
+    /// Does nothing until a display has come, gone or changed its size. macOS says that screen parameters changed whenever the HDR
+    /// headroom moves too, for a video or Ember's own halo.
+    func displaysChanged() {
+        guard isRunning else { return }
+        let current = desktop()
+        guard current != layout else { return }
+        layout = current
+        declined = []
+        delays = Self.retryDelays[...]
+        if samples.keys.contains(where: { current[$0] == nil }) {
+            samples = samples.filter { current[$0.key] != nil }
+        }
+        configureStreams()
+    }
+
+    private static func currentLayout() -> [CGDirectDisplayID: CGSize] {
+        let key = NSDeviceDescriptionKey("NSScreenNumber")
+        return Dictionary(NSScreen.screens.compactMap { screen in
+            (screen.deviceDescription[key] as? CGDirectDisplayID).map { ($0, screen.frame.size) }
+        }, uniquingKeysWith: { first, _ in first })
     }
 
     func stop() {
         isRunning = false
-        configurationGeneration &+= 1
         configureTask?.cancel()
         configureTask = nil
+        layout = [:]
         removeDisplayObserver()
 
         let activeStreams = Array(streams.values)
         streams.removeAll()
-        outputs.removeAll()
-        for stream in activeStreams {
-            Task {
-                try? await stream.stopCapture()
+        Task {
+            for stream in activeStreams {
+                await stream.end()
             }
         }
     }
 
-    func injectSampleForTesting(
-        _ sample: ScreenLuminanceSample,
-        for displayID: CGDirectDisplayID,
-        spatial: SpatialGlareTelemetry? = nil
-    ) {
+    func injectSampleForTesting(_ sample: ScreenLuminanceSample, for displayID: CGDirectDisplayID) {
         samples[displayID] = sample
-        if let spatial {
-            spatialGlare[displayID] = spatial
-        }
     }
 
     private func installDisplayObserverIfNeeded() {
@@ -111,7 +159,7 @@ final class ScreenPhotonSampler: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.reconfigureStreams()
+                self?.displaysChanged()
             }
         }
     }
@@ -123,53 +171,122 @@ final class ScreenPhotonSampler: ObservableObject {
         }
     }
 
-    private func scheduleConfigureStreams() {
+    // MARK: - Streams
+
+    /// Keeps at it until every display has a stream. One that can't have one now gets another try later, and the rest go on.
+    private func configureStreams(after delay: TimeInterval? = nil) {
         configureTask?.cancel()
-        configurationGeneration &+= 1
-        let generation = configurationGeneration
-        configureTask = Task { [weak self] in
-            await self?.configureStreams(generation: generation)
+        configureTask = Task { [weak self, wait] in
+            var delay = delay
+            var tries = 0
+            repeat {
+                if let delay {
+                    try? await wait(delay)
+                }
+                await self?.matchLayout()
+                tries += 1
+                delay = Task.isCancelled ? nil : self?.delayBeforeNextTry(after: tries)
+            } while delay != nil
         }
     }
 
-    private func configureStreams(generation: UInt64) async {
-        guard isRunning, !Task.isCancelled, configurationGeneration == generation else { return }
-
-        // Stop any existing streams cleanly before building replacements for the current display topology.
-        let previousStreams = Array(streams.values)
-        streams.removeAll()
-        outputs.removeAll()
-        for stream in previousStreams {
-            try? await stream.stopCapture()
+    /// Nil once every display has a stream.
+    private func delayBeforeNextTry(after tries: Int) -> TimeInterval? {
+        guard !missing.isEmpty else {
+            configureTask = nil
+            return nil
         }
+        // What was on a display a second ago, or before it slept, is a fair guess at first. Later it isn't, and without a sample the
+        // thermostat leaves that display alone.
+        if tries > 1, samples.keys.contains(where: { streams[$0] == nil }) {
+            samples = samples.filter { streams[$0.key] != nil }
+        }
+        return nextDelay()
+    }
 
-        guard isRunning, !Task.isCancelled, configurationGeneration == generation else { return }
+    private func nextDelay() -> TimeInterval? {
+        delays.count > 1 ? delays.popFirst() : delays.first
+    }
 
+    /// Ends the streams of displays that are gone or have another size, and starts the ones that are missing, where it can.
+    private func matchLayout() async {
+        guard !Task.isCancelled else { return }
+        let outdated = streams.filter { layout[$0.key] != $0.value.size }
+        for displayID in outdated.keys {
+            streams[displayID] = nil
+        }
+        for stream in outdated.values {
+            await stream.end()
+        }
+        guard !Task.isCancelled, !missing.isEmpty else { return }
         do {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            guard isRunning, !Task.isCancelled, configurationGeneration == generation else { return }
-
-            let activeIDs = Set(content.displays.map(\.displayID))
-            samples = samples.filter { activeIDs.contains($0.key) }
-            spatialGlare = spatialGlare.filter { activeIDs.contains($0.key) }
-
-            // Exclude Ember's own application (optical veil, halo, HUD overlays) so
-            // ScreenCaptureKit measures true underlying desktop luminance without feedback loops.
-            let myBundleID = Bundle.main.bundleIdentifier
-            let myPID = ProcessInfo.processInfo.processIdentifier
-            let emberApps = content.applications.filter { app in
-                (myBundleID != nil && app.bundleIdentifier == myBundleID)
-                    || app.processID == myPID
+            for source in try await sources() where !Task.isCancelled && missing.contains(source.displayID) {
+                await startStream(from: source)
             }
+        } catch SCStreamError.userDeclined where !Task.isCancelled {
+            stop()
+            hasPermission = false
+        } catch {}
+    }
 
-            for display in content.displays {
-                guard isRunning, !Task.isCancelled, configurationGeneration == generation else { return }
-                let displayID = display.displayID
-                let filter = SCContentFilter(
-                    display: display,
-                    excludingApplications: emberApps,
-                    exceptingWindows: []
-                )
+    private var missing: Set<CGDirectDisplayID> {
+        Set(layout.keys).subtracting(streams.keys).subtracting(declined)
+    }
+
+    private func startStream(from source: CaptureSource) async {
+        let displayID = source.displayID
+        guard let size = layout[displayID] else { return }
+        let stream = Stream(size: size)
+        do {
+            stream.end = try await source.start(
+                { [weak self] sample in
+                    Task { @MainActor [weak self] in self?.ingest(sample, for: displayID) }
+                },
+                // Not `stream` itself, which holds on to this closure through `end`.
+                { [weak self, weak stream] byUser in
+                    Task { @MainActor [weak self, weak stream] in
+                        guard let stream else { return }
+                        self?.streamStopped(stream, on: displayID, byUser: byUser)
+                    }
+                }
+            )
+        } catch {
+            return
+        }
+        // Switched off or overtaken by a newer layout in the meantime, or over before it began.
+        guard !Task.isCancelled, !stream.hasStopped else {
+            await stream.end()
+            return
+        }
+        streams[displayID] = stream
+    }
+
+    /// The user stopped it, its display is gone, or macOS gave up on it, as it does when the screen is locked.
+    private func streamStopped(_ stream: Stream, on displayID: CGDirectDisplayID, byUser: Bool) {
+        stream.hasStopped = true
+        // Not the one that has taken its place since.
+        guard streams[displayID] === stream else { return }
+        streams[displayID] = nil
+        samples[displayID] = nil
+        if byUser {
+            declined.insert(displayID)
+        } else if configureTask == nil {
+            configureStreams(after: nextDelay())
+        }
+    }
+
+    private static func capturableDisplays() async throws -> [CaptureSource] {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        // Exclude Ember's own application (optical veil, halo, HUD overlays) so
+        // ScreenCaptureKit measures true underlying desktop luminance without feedback loops.
+        let myBundleID = Bundle.main.bundleIdentifier
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        let emberApps = content.applications.filter { app in
+            (myBundleID != nil && app.bundleIdentifier == myBundleID)
+                || app.processID == myPID
+        }
+        return content.displays.map { display in
+            CaptureSource(displayID: display.displayID) { onSample, onStop in
                 let config = SCStreamConfiguration()
                 // 32×18 BGRA = 2,304 bytes per frame: negligible GPU/memory footprint.
                 config.width = 32
@@ -179,67 +296,42 @@ final class ScreenPhotonSampler: ObservableObject {
                 config.queueDepth = 2
                 config.showsCursor = false
 
-                let output = StreamOutput(displayID: displayID) { [weak self] id, sample, spatial in
-                    Task { @MainActor [weak self] in
-                        self?.ingest(sample, spatial: spatial, for: id)
-                    }
-                }
-                let stream = SCStream(filter: filter, configuration: config, delegate: nil)
-                do {
-                    try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: sampleQueue)
-                    try await stream.startCapture()
-                } catch {
-                    continue
-                }
-
-                // Re-check actor state after suspension so superseded or stopped runs never leak a stream.
-                guard isRunning, !Task.isCancelled, configurationGeneration == generation else {
+                let output = StreamOutput(onSample: onSample, onStop: onStop)
+                let stream = SCStream(
+                    filter: SCContentFilter(display: display, excludingApplications: emberApps, exceptingWindows: []),
+                    configuration: config,
+                    delegate: output
+                )
+                try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: sampleQueue)
+                try await stream.startCapture()
+                return {
                     try? await stream.stopCapture()
-                    return
+                    withExtendedLifetime(output) {}
                 }
-                streams[displayID] = stream
-                outputs[displayID] = output
-            }
-
-            if !content.displays.isEmpty, streams.isEmpty {
-                isRunning = false
-                removeDisplayObserver()
-            }
-        } catch {
-            if configurationGeneration == generation {
-                isRunning = false
-                removeDisplayObserver()
             }
         }
     }
 
-    private func ingest(
-        _ sample: ScreenLuminanceSample,
-        spatial: SpatialGlareTelemetry,
-        for displayID: CGDirectDisplayID
-    ) {
+    private static let sampleQueue = DispatchQueue(label: "com.cohen.ember.photon-sampler", qos: .utility)
+
+    private func ingest(_ sample: ScreenLuminanceSample, for displayID: CGDirectDisplayID) {
         guard isRunning else { return }
         // Avoid triggering redundant publishes when screen content is steady.
-        if let prev = samples[displayID], let prevSpatial = spatialGlare[displayID] {
+        if let prev = samples[displayID] {
             let delta = abs(prev.meanLinearR - sample.meanLinearR)
                 + abs(prev.meanLinearG - sample.meanLinearG)
                 + abs(prev.meanLinearB - sample.meanLinearB)
                 + abs(prev.brightPixelFraction - sample.brightPixelFraction)
-                + abs(prevSpatial.peakQuadrantGlare - spatial.peakQuadrantGlare) * 0.5
+                + abs(prev.peakQuadrantGlare - sample.peakQuadrantGlare) * 0.5
             if delta < 0.025 {
                 return
             }
         }
         samples[displayID] = sample
-        spatialGlare[displayID] = spatial
     }
 
     /// Pure, deterministic BGRA pixel-buffer summarizer (precomputed 256-entry sRGB LUT ->
     /// linear RGB + bright-pixel fraction + single-pass 4-quadrant spatial glare).
-    ///
-    /// Note: `ScreenLuminanceSample` is declared in `Ember/PhotonKernel.swift`; once post-merge
-    /// adds defaulted `quadrantGlare` and `peakQuadrantGlare` fields there, `summarizeBGRA` can
-    /// forward `spatial.quadrantGlare` and `spatial.peakQuadrantGlare` directly into it.
     nonisolated static func summarizeBGRA(
         bytes: UnsafePointer<UInt8>,
         width: Int,
@@ -410,19 +502,25 @@ final class ScreenPhotonSampler: ObservableObject {
     }
 }
 
-private final class StreamOutput: NSObject, SCStreamOutput, @unchecked Sendable {
-    private let displayID: CGDirectDisplayID
-    private let onSample: @Sendable (CGDirectDisplayID, ScreenLuminanceSample, SpatialGlareTelemetry) -> Void
+/// Frames and the end of one stream, both off the main thread.
+private final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    private let onSample: @Sendable (ScreenLuminanceSample) -> Void
+    private let onStop: @Sendable (_ byUser: Bool) -> Void
 
     init(
-        displayID: CGDirectDisplayID,
-        onSample: @escaping @Sendable (CGDirectDisplayID, ScreenLuminanceSample, SpatialGlareTelemetry) -> Void
+        onSample: @escaping @Sendable (ScreenLuminanceSample) -> Void,
+        onStop: @escaping @Sendable (_ byUser: Bool) -> Void
     ) {
-        self.displayID = displayID
         self.onSample = onSample
+        self.onStop = onStop
     }
 
-    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+    /// `stopCapture()` doesn't come by here.
+    func stream(_: SCStream, didStopWithError error: Error) {
+        onStop((error as? SCStreamError)?.code == .userStopped)
+    }
+
+    func stream(_: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
             return
         }
@@ -431,16 +529,11 @@ private final class StreamOutput: NSObject, SCStreamOutput, @unchecked Sendable 
         guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else {
             return
         }
-        let width = CVPixelBufferGetWidth(pixelBuffer)
-        let height = CVPixelBufferGetHeight(pixelBuffer)
-        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-        let bytes = baseAddress.assumingMemoryBound(to: UInt8.self)
-        let (sample, spatial) = ScreenPhotonSampler.summarizeBGRAWithSpatialGlare(
-            bytes: bytes,
-            width: width,
-            height: height,
-            bytesPerRow: bytesPerRow
-        )
-        onSample(displayID, sample, spatial)
+        onSample(ScreenPhotonSampler.summarizeBGRA(
+            bytes: baseAddress.assumingMemoryBound(to: UInt8.self),
+            width: CVPixelBufferGetWidth(pixelBuffer),
+            height: CVPixelBufferGetHeight(pixelBuffer),
+            bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer)
+        ))
     }
 }

@@ -21,6 +21,7 @@
 		180B7DD41274E9840D02D8A1 /* FluxGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35FFAEBA297BB5AB64F260E5 /* FluxGuard.swift */; };
 		1B9CECEFD2B0E1E2CF18E217 /* DisplayEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B19CF753842AF5A8A1B3E91C /* DisplayEngineTests.swift */; };
 		1CA4FDD944AEC33D47F1E5AF /* Intents.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED26FA11AE7FFC52DC8BE916 /* Intents.swift */; };
+		2007A219940DE40D4E1CBDF7 /* PropertyFuzzTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 241313617C093C87139B0063 /* PropertyFuzzTests.swift */; };
 		2182B97040CD500FBE0978E3 /* NightShift.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A2B92CBF94C08F3AE0A4B34 /* NightShift.swift */; };
 		25E9300B753D721374F8656D /* DisplayEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABE644841B4F82012455FD0C /* DisplayEngine.swift */; };
 		2904A0B0AAEFB8726715908C /* LicenseWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB35145602039572AE901292 /* LicenseWindow.swift */; };
@@ -124,6 +125,7 @@
 		1DB46C7518A9ABD2850D0F48 /* DawnBoostEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DawnBoostEngine.swift; sourceTree = "<group>"; };
 		2109C27E486EF90CCCA3B4E9 /* SetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupView.swift; sourceTree = "<group>"; };
 		23CBE3BA5EB37DB0633A5B6E /* Schedule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Schedule.swift; sourceTree = "<group>"; };
+		241313617C093C87139B0063 /* PropertyFuzzTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PropertyFuzzTests.swift; sourceTree = "<group>"; };
 		24B94FD76E350C9C19B65AA5 /* FadeBenchmarkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FadeBenchmarkTests.swift; sourceTree = "<group>"; };
 		2695ACEB14831776BE171871 /* Solar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Solar.swift; sourceTree = "<group>"; };
 		30DD810B25916D7765EC8931 /* AnalyticsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnalyticsTests.swift; sourceTree = "<group>"; };
@@ -258,6 +260,7 @@
 				1146318C4ADF0362CB1CD8CD /* PerformanceTests.swift */,
 				74612EA559B2C49256C42205 /* PhotonicsEngineTests.swift */,
 				E089CE5F035A42FFEBDD398D /* PhotonKernelContractTests.swift */,
+				241313617C093C87139B0063 /* PropertyFuzzTests.swift */,
 				35DB9C16841FF4BEFF2DBDC1 /* ScheduleDeadlineTests.swift */,
 				3E7063E306BF5B9BA797648B /* ScheduleTests.swift */,
 				6A3041D62A00584181B6223E /* SolarTests.swift */,
@@ -555,6 +558,7 @@
 				0B454DB03E5AE3D0E84B7883 /* PerformanceTests.swift in Sources */,
 				F5882E9FB7F650CE3B640E68 /* PhotonKernelContractTests.swift in Sources */,
 				EA6021EF8E544874C98454BE /* PhotonicsEngineTests.swift in Sources */,
+				2007A219940DE40D4E1CBDF7 /* PropertyFuzzTests.swift in Sources */,
 				A5E38243C26B8AE4DD55810D /* ScheduleDeadlineTests.swift in Sources */,
 				8962BC36FC53074A4050F3C6 /* ScheduleTests.swift in Sources */,
 				AF96B136CDA4A331F06690CC /* SolarTests.swift in Sources */,

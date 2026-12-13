@@ -249,6 +249,9 @@ final class RoomLightSync: ObservableObject {
     static let minSendInterval: TimeInterval = 0.125
     /// A Hue Bridge takes about one group command a second.
     static let hueSendInterval: TimeInterval = 1.0
+    /// How long to wait before each new try at a command that didn't get through: a lamp without power, a router that restarts. After
+    /// the last one the light stays as it is until there is a new command.
+    static let retryDelays: [TimeInterval] = [2, 5, 15, 30, 60]
     private static let addressError = "Check the light's address and key."
 
     @Published var enabled: Bool {
@@ -256,7 +259,7 @@ final class RoomLightSync: ObservableObject {
             defaults.set(enabled, forKey: Keys.enabled)
             if !enabled {
                 for id in lanes.keys {
-                    lanes[id]?.pending = nil
+                    forgetCommand(for: id)
                 }
                 lastSyncStatus = "Paused"
             }
@@ -269,22 +272,42 @@ final class RoomLightSync: ObservableObject {
     @Published private(set) var isDiscovering: Bool = false
     @Published private(set) var health: [UUID: RoomLightHealth] = [:]
 
+    typealias Transport = (URLRequest) async throws -> (Data, URLResponse)
+
     /// At most one request in flight and one command waiting. A newer command replaces the waiting one.
     private struct Lane {
         var pending: RoomLightCommand?
         var immediate = false
         var lastStart: TimeInterval?
         var worker: Task<Void, Never>?
+        /// The last command, when it didn't get through.
+        var missed: RoomLightCommand?
+        /// Waits to send it once more.
+        var retry: Task<Void, Never>?
+        var retriesLeft = ArraySlice<TimeInterval>()
     }
 
     private let defaults: UserDefaults
     private let session: URLSession
+    private let transport: Transport
+    private let wait: (TimeInterval) async throws -> Void
+    private let now: () -> TimeInterval
+    /// In tests only with a transport of their own.
+    private let canSend: Bool
     private var browsers: [NWBrowser] = []
     private var discoveredSet: Set<String> = []
     private var lanes: [UUID: Lane] = [:]
 
-    init(defaults: UserDefaults = .standard) {
+    init(
+        defaults: UserDefaults = .standard,
+        transport: Transport? = nil,
+        wait: @escaping (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+        now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    ) {
         self.defaults = defaults
+        self.wait = wait
+        self.now = now
+        canSend = transport != nil || !AppModel.isRunningTests
         enabled = defaults.bool(forKey: Keys.enabled)
         endpoints = Self.loadEndpoints(from: defaults)
 
@@ -292,7 +315,9 @@ final class RoomLightSync: ObservableObject {
         config.timeoutIntervalForRequest = 3.0
         config.timeoutIntervalForResource = 5.0
         config.waitsForConnectivity = false
-        session = URLSession(configuration: config)
+        let session = URLSession(configuration: config)
+        self.session = session
+        self.transport = transport ?? { try await session.data(for: $0) }
     }
 
     func addEndpoint(_ endpoint: RoomLightEndpoint, token: String? = nil) {
@@ -311,7 +336,7 @@ final class RoomLightSync: ObservableObject {
     func removeEndpoint(id: UUID) {
         endpoints.removeAll { $0.id == id }
         persistEndpoints()
-        lanes[id]?.pending = nil
+        forgetCommand(for: id)
         health[id] = nil
         RoomLightKeychain.delete(for: id)
     }
@@ -321,7 +346,7 @@ final class RoomLightSync: ObservableObject {
         endpoints[index].enabled.toggle()
         persistEndpoints()
         if !endpoints[index].enabled {
-            lanes[id]?.pending = nil
+            forgetCommand(for: id)
         }
     }
 
@@ -415,7 +440,7 @@ final class RoomLightSync: ObservableObject {
     /// command at the pace it can take; commands in between are dropped.
     /// `immediate` skips the pacing wait.
     func sync(_ command: RoomLightCommand, immediate: Bool = false) {
-        guard !AppModel.isRunningTests, enabled else { return }
+        guard canSend, enabled else { return }
 
         let activeEndpoints = endpoints.filter(\.enabled)
         guard !activeEndpoints.isEmpty else {
@@ -425,13 +450,67 @@ final class RoomLightSync: ObservableObject {
 
         for endpoint in activeEndpoints {
             let id = endpoint.id
-            var lane = lanes[id] ?? Lane()
-            lane.pending = command
-            lane.immediate = lane.immediate || immediate
-            if lane.worker == nil {
-                lane.worker = Task { [weak self] in await self?.drain(id) }
+            forgetCommand(for: id)
+            lanes[id, default: Lane()].retriesLeft = Self.retryDelays[...]
+            send(command, to: id, immediate: immediate)
+        }
+    }
+
+    /// Sends the last command once more to the lights that missed it, with all its tries. The others hear nothing: a command also
+    /// switches a lamp on, and somebody may have switched it off since.
+    func catchUp() {
+        guard canSend, enabled else { return }
+        for id in endpoints.filter(\.enabled).map(\.id) {
+            guard let lane = lanes[id], lane.worker != nil || lane.missed != nil else { continue }
+            cancelRetries(of: id)
+            lanes[id]?.retriesLeft = Self.retryDelays[...]
+            // One that is on its way has its tries back with that.
+            if lane.worker == nil, let command = lane.missed {
+                send(command, to: id)
             }
-            lanes[id] = lane
+        }
+    }
+
+    /// Ember is off or nobody is looking. A command that is still in flight isn't tried again either.
+    func cancelRetries() {
+        for id in lanes.keys {
+            cancelRetries(of: id)
+        }
+    }
+
+    private func cancelRetries(of id: UUID) {
+        lanes[id]?.retry?.cancel()
+        lanes[id]?.retry = nil
+        lanes[id]?.retriesLeft = []
+    }
+
+    private func forgetCommand(for id: UUID) {
+        lanes[id]?.pending = nil
+        lanes[id]?.missed = nil
+        cancelRetries(of: id)
+    }
+
+    private func send(_ command: RoomLightCommand, to id: UUID, immediate: Bool = false) {
+        var lane = lanes[id] ?? Lane()
+        lane.pending = command
+        lane.immediate = lane.immediate || immediate
+        if lane.worker == nil {
+            lane.worker = Task { [weak self] in await self?.drain(id) }
+        }
+        lanes[id] = lane
+    }
+
+    private func retry(_ command: RoomLightCommand, to id: UUID) {
+        // A newer command is already waiting for its turn.
+        guard enabled, lanes[id]?.pending == nil else { return }
+        lanes[id]?.missed = command
+        guard let delay = lanes[id]?.retriesLeft.popFirst() else { return }
+        lanes[id]?.retry = Task { [weak self, wait] in
+            try? await wait(delay)
+            guard !Task.isCancelled, let self else { return }
+            self.lanes[id]?.retry = nil
+            // It has waited longer than any pace asks for.
+            self.send(command, to: id, immediate: true)
         }
     }
 
@@ -458,44 +537,51 @@ final class RoomLightSync: ObservableObject {
         while enabled, let lane = lanes[id], let command = lane.pending,
               let endpoint = endpoints.first(where: { $0.id == id && $0.enabled })
         {
-            let now = ProcessInfo.processInfo.systemUptime
+            let now = self.now()
             let interval = endpoint.kind == .hue ? Self.hueSendInterval : Self.minSendInterval
             if !Self.shouldSend(lastSent: lane.lastStart, now: now, minInterval: interval, immediate: lane.immediate) {
                 // Wake, then take whatever is newest by then.
-                let wait = max(0.005, interval - (now - (lane.lastStart ?? now)))
-                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                try? await wait(max(0.005, interval - (now - (lane.lastStart ?? now))))
                 continue
             }
             lanes[id]?.pending = nil
             lanes[id]?.immediate = false
             lanes[id]?.lastStart = now
-            await send(command, to: endpoint)
+            if await deliver(command, to: endpoint) {
+                lanes[id]?.missed = nil
+            } else {
+                retry(command, to: id)
+            }
         }
         lanes[id]?.worker = nil
     }
 
+    /// False when the same command is worth another try. A light that answers and refuses would refuse it again, and an address
+    /// that isn't one won't turn into one.
+    ///
     /// Request URLs carry the Hue key: never log them or put them in an error.
-    private func send(_ command: RoomLightCommand, to endpoint: RoomLightEndpoint) async {
+    private func deliver(_ command: RoomLightCommand, to endpoint: RoomLightEndpoint) async -> Bool {
         guard let request = Self.buildRequest(for: endpoint, command: command) else {
             record(endpoint.id, error: Self.addressError)
-            return
+            return true
         }
         let started = ProcessInfo.processInfo.systemUptime
         do {
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await transport(request)
             let latency = (ProcessInfo.processInfo.systemUptime - started) * 1000
             let status = (response as? HTTPURLResponse)?.statusCode ?? 200
             guard (200 ... 299).contains(status) else {
                 record(endpoint.id, latency: latency, error: "HTTP \(status)")
-                return
+                // A server that is down, too busy or timed out hasn't refused anything.
+                return status < 500 && status != 408 && status != 429
             }
             guard endpoint.kind == .hue else {
                 record(endpoint.id, latency: latency)
-                return
+                return true
             }
             guard let errors = Self.hueErrors(in: data) else {
                 record(endpoint.id, latency: latency, error: "Unexpected response from Hue Bridge.")
-                return
+                return false
             }
             if Self.sendsColor(command, to: endpoint),
                errors.contains(where: { $0.type == 6 && $0.description.contains("xy") })
@@ -505,11 +591,13 @@ final class RoomLightSync: ObservableObject {
                 if lanes[endpoint.id]?.pending == nil {
                     lanes[endpoint.id]?.pending = command
                 }
-                return
+                return true
             }
             record(endpoint.id, latency: latency, error: errors.first?.description)
+            return true
         } catch {
             record(endpoint.id, error: error.localizedDescription)
+            return false
         }
     }
 
