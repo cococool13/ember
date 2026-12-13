@@ -1886,6 +1886,8 @@ final class BacklightRestoreTests: XCTestCase {
         assertLevel("A", 0.315)
 
         // Case C: single-display restore (e.g. color app in front) after night key press restores ~57.3% too.
+        // Case B leaves the monitor dimmed. Give it back first, or the next slider move counts as the user's own.
+        XCTAssertTrue(controller.restoreAllAndWait(timeout: 5))
         desk.turn("A", to: 0.8)
         XCTAssertEqual(dim(1, to: 0.55), 1.0, accuracy: 1e-9)
         assertLevel("A", 0.44)
