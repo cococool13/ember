@@ -1,0 +1,10 @@
+# Explicit $ship only. The publisher also updates the production download site.
+version = 1
+main = "main"
+remote = "origin"
+integration = "landed"
+mac = "Ember"
+
+[[checks]]
+argv = ["ci", "check"]
+timeout = 3600
