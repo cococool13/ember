@@ -1,7 +1,0 @@
-# Redesign playground: three exploratory directions, never deployed (site/ is what ships).
-# Directions A and D set Instrument Serif as a display face. Shipped code stays guarded.
-/design/playground/dir-a.css
-/design/playground/dir-def.css
-
-# Gitignored agent transcripts that quote banned font names.
-/.redesign/*.log
