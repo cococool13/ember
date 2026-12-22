@@ -76,117 +76,12 @@ extension CoalCard where Accessory == EmptyView {
     }
 }
 
-/// Coal sunk into a card, with a 1 px Steel edge.
-struct CoalWell: ViewModifier {
-    var padding: CGFloat = 12
-    var edge = Theme.steel
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-        content
-            .padding(padding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.coal, in: shape)
-            .overlay(shape.strokeBorder(edge, lineWidth: Theme.hairline))
-    }
-}
-
-extension View {
-    func coalWell(padding: CGFloat = 12, edge: Color = Theme.steel) -> some View {
-        modifier(CoalWell(padding: padding, edge: edge))
-    }
-}
-
 struct ControlRule: View {
     var body: some View {
         Rectangle()
             .fill(Theme.steel)
             .frame(height: Theme.hairline)
             .accessibilityHidden(true)
-    }
-}
-
-// MARK: - Text
-
-/// A quiet line under a control or a title.
-struct ControlNote: View {
-    private let text: String
-
-    init(_ text: String) {
-        self.text = text
-    }
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 11))
-            .foregroundStyle(Theme.ash2)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-/// Something that went wrong and what to do about it.
-struct ControlProblem: View {
-    private let text: String
-
-    init(_ text: String) {
-        self.text = text
-    }
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(Theme.ember)
-                .accessibilityLabel("Problem")
-            Text(text)
-                .foregroundStyle(Theme.ashInk)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .font(.system(size: 11))
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// What something is doing right now. Not for facts that never change.
-struct ControlTag: View {
-    private let text: String
-
-    init(_ text: String) {
-        self.text = text
-    }
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(Theme.ember)
-            .lineLimit(1)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 2)
-            .background(Theme.coal, in: pill)
-            .overlay(pill.strokeBorder(Theme.ember, lineWidth: Theme.hairline))
-    }
-}
-
-/// One value in a well. Without one it shows a dash, and VoiceOver reads `missing`.
-struct ControlReading: View {
-    var label: String
-    var value: String?
-    var missing = "No reading yet"
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label)
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.ash2)
-            Text(value ?? "—")
-                .font(.system(size: 15, weight: .semibold))
-                .monospacedDigit()
-                .minimumScaleFactor(0.7)
-                .foregroundStyle(value == nil ? Theme.ash2 : Theme.ashInk)
-                .accessibilityLabel(value ?? missing)
-        }
-        .lineLimit(1)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -202,16 +97,11 @@ struct ControlBareStyle: ButtonStyle {
 /// A setting with a switch. The whole row takes the click.
 struct ControlToggle: View {
     private let title: String
-    private let caption: String?
-    private let status: String?
     @Binding private var isOn: Bool
     @Environment(\.isEnabled) private var isEnabled
 
-    /// `status` is for what the setting is doing at the moment, such as "Camera on".
-    init(_ title: String, caption: String? = nil, status: String? = nil, isOn: Binding<Bool>) {
+    init(_ title: String, isOn: Binding<Bool>) {
         self.title = title
-        self.caption = caption
-        self.status = status
         _isOn = isOn
     }
 
@@ -220,20 +110,10 @@ struct ControlToggle: View {
             isOn.toggle()
         } label: {
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
-                        Text(title)
-                            .font(.system(size: 13))
-                            .foregroundStyle(isEnabled ? Theme.ashInk : Theme.ash2)
-                        if let status {
-                            ControlTag(status)
-                        }
-                    }
-                    if let caption {
-                        ControlNote(caption)
-                    }
-                }
-                .multilineTextAlignment(.leading)
+                Text(title)
+                    .font(.system(size: 13))
+                    .foregroundStyle(isEnabled ? Theme.ashInk : Theme.ash2)
+                    .multilineTextAlignment(.leading)
                 Spacer(minLength: 8)
                 ControlSwitch(isOn: isOn)
             }
@@ -245,7 +125,6 @@ struct ControlToggle: View {
             Toggle(title, isOn: $isOn)
                 .toggleStyle(.switch)
                 .labelsHidden()
-                .accessibilityHint([status, caption].compactMap { $0 }.joined(separator: ". "))
         }
     }
 }
@@ -429,68 +308,6 @@ private struct ControlPill<Label: View>: View {
             return Theme.ember
         }
         return isHovered && isEnabled ? Theme.ash2 : Theme.pillBorder
-    }
-}
-
-/// A text field with its name above it.
-struct ControlField: View {
-    var label: String
-    @Binding var text: String
-    var prompt: String
-    var isCode = false
-    var isSecret = false
-    @FocusState private var isFocused: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label)
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.ash2)
-                .accessibilityHidden(true)
-            field
-                .textFieldStyle(.plain)
-                .font(isCode ? Theme.mono(12) : .system(size: 13))
-                .foregroundStyle(Theme.ashInk)
-                .autocorrectionDisabled()
-                .focused($isFocused)
-                .accessibilityLabel(label)
-                .padding(.horizontal, 10)
-                .frame(height: 30)
-                .background(Theme.coal, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(
-                            isFocused ? Theme.ember : Theme.ash2.opacity(0.7), lineWidth: isFocused ? 2 : Theme.hairline
-                        )
-                )
-        }
-    }
-
-    @ViewBuilder private var field: some View {
-        let prompt = Text(prompt).foregroundStyle(Theme.ash2.opacity(0.75))
-        if isSecret {
-            SecureField(label, text: $text, prompt: prompt)
-        } else {
-            TextField(label, text: $text, prompt: prompt)
-        }
-    }
-}
-
-/// How far along something is, 0 to 1.
-struct ControlMeter: View {
-    var progress: Double
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let filled = min(1, max(0, progress.isFinite ? progress : 0))
-        GeometryReader { proxy in
-            pill
-                .fill(Theme.ember)
-                .frame(width: filled > 0 ? max(4, proxy.size.width * filled) : 0)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: filled)
-        }
-        .frame(height: 4)
-        .background(Theme.steel, in: pill)
     }
 }
 
