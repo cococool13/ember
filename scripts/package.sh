@@ -35,7 +35,9 @@ if (( ! skip_notarize )); then
   STRIPE_HOLD_FILE="$ROOT/STRIPE_HOLD" bash "$ROOT/scripts/guardrails/check-stripe-hold.sh" Ember
 fi
 
-xcodegen generate
+xcodegen_bin=/opt/homebrew/bin/xcodegen
+[[ -x "$xcodegen_bin" ]] || xcodegen_bin=xcodegen
+"$xcodegen_bin" generate
 xcodebuild -project Ember.xcodeproj -scheme Ember -configuration Release \
   -destination 'generic/platform=macOS' \
   -derivedDataPath "$PWD/build/release" ONLY_ACTIVE_ARCH=NO \
@@ -102,7 +104,11 @@ if [[ ! -x "$create_dmg" ]]; then
   mkdir -p build/tools
   git clone --depth 1 --branch v1.3.0 https://github.com/create-dmg/create-dmg.git build/tools/create-dmg
 fi
-python3 scripts/make-dmg-background.py
+if python3 -c 'import PIL' >/dev/null 2>&1; then
+  python3 scripts/make-dmg-background.py
+else
+  uv run --with pillow python3 scripts/make-dmg-background.py
+fi
 mkdir "$stage/source"
 mv "$stage/Ember.app" "$stage/source/Ember.app"
 "$create_dmg" --volname Ember \
