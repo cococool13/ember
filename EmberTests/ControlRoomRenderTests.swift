@@ -7,7 +7,7 @@ import XCTest
 /// VoiceOver and `LaunchSmokeTests` get. Set EMBER_PANEL_PNG to a folder to also write the pictures.
 @MainActor
 final class ControlRoomRenderTests: XCTestCase {
-    private let tabs = ["light", "displays", "room", "schedule", "intelligence", "about"]
+    private let tabs = ["light", "schedule", "about"]
     private let looks = [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)]
     private let panelSize = NSSize(width: 340, height: 365)
     private let controls = ["AXButton", "AXCheckBox", "AXSlider", "AXTextField", "AXPopUpButton", "AXMenuButton", "AXRadioButton", "AXLink"]
@@ -264,7 +264,7 @@ final class ControlRoomRenderTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(try stage.picture().color(at: edge).contrast(with: RGB(Theme.coal)), 3)
         stage.press(NSDownArrowFunctionKey)
         XCTAssertEqual(table.selectedRow, 1)
-        XCTAssertTrue(try stage.elements().contains { $0.name == "Pin true color" }, "the pane follows")
+        XCTAssertTrue(try stage.elements().contains { $0.name == "Different times on weekends" }, "the pane follows")
     }
 
     /// The About pane asked for 2,545 points of height, and the window couldn't show it.
@@ -280,7 +280,7 @@ final class ControlRoomRenderTests: XCTestCase {
 
     /// `LaunchSmokeTests` finds the sidebar by "Sleep schedule".
     func testTheSidebarKeepsItsNames() throws {
-        let names = ["Your light", "Displays", "Room & sensor", "Sleep schedule", "Intelligence", "About"]
+        let names = ["Your light", "Sleep schedule", "About"]
         for tab in tabs {
             let texts = try mainWindow(tab).elements().map(\.text)
             for name in names {
@@ -332,7 +332,6 @@ final class ControlRoomRenderTests: XCTestCase {
         }
         try check(["Gentle", "Standard", "Deep"], in: Stage(MenuBarView().environmentObject(makeModel()), size: panelSize), from: 16, to: 324)
         try check(["Gentle", "Standard", "Deep"], in: mainWindow("schedule", height: 2000), from: 220, to: 620)
-        try check(["Hue Bridge", "WLED", "Webhook"], in: mainWindow("room", height: 2000), from: 220, to: 620)
     }
 
     // MARK: - Contrast
@@ -386,87 +385,6 @@ final class ControlRoomRenderTests: XCTestCase {
 
     // MARK: - Panes
 
-    /// The plan for the flight out stays until somebody ends it. It used to hide the offer for the flight home.
-    func testANewTimeZoneIsOfferedDuringATrip() throws {
-        let model = makeModel()
-        let rhythm = model.rhythm
-        XCTAssertNil(TravelOffer(rhythm))
-        rhythm.startTravelShift(destination: "Tokyo", offsetHours: 9, startDate: daysAgo(10))
-        XCTAssertNil(TravelOffer(rhythm), "nothing new yet")
-        try moveClock(of: rhythm, by: -5)
-        XCTAssertNotNil(rhythm.travelPlan)
-        let offer = try XCTUnwrap(TravelOffer(rhythm, zone: XCTUnwrap(TimeZone(identifier: "America/New_York"))))
-        XCTAssertEqual([offer.hours, offer.shift], [-5, -5])
-        XCTAssertEqual([offer.place, offer.replaces], ["New York", "Tokyo"])
-
-        func button(_ name: String) throws -> Element {
-            try XCTUnwrap(
-                try mainWindow("schedule", model: model, height: 2000).elements().first { $0.role == "AXButton" && $0.name.hasPrefix(name) }
-            )
-        }
-        try button("End plan").press()
-        XCTAssertNil(rhythm.travelPlan)
-        XCTAssertNil(try XCTUnwrap(TravelOffer(rhythm), "ending the old plan doesn't answer the offer").replaces)
-        try button("Adapt to").press()
-        XCTAssertEqual(rhythm.travelPlan?.offsetHours, -5)
-        XCTAssertNil(TravelOffer(rhythm))
-    }
-
-    /// Two days after a flight 5 hours east, 2 of the 5 hours are still to go. Back home that is 3 hours early, not 5.
-    func testThePlanHomeStartsWhereTheLastOneStopped() throws {
-        func offer(_ plan: Double, daysAgo days: Int, clock jump: Double) throws -> (TravelOffer, CircadianRhythm) {
-            let rhythm = makeModel().rhythm
-            rhythm.startTravelShift(destination: "London", offsetHours: plan, startDate: daysAgo(days))
-            try moveClock(of: rhythm, by: jump)
-            return (try XCTUnwrap(TravelOffer(rhythm)), rhythm)
-        }
-        let (early, rhythm) = try offer(5, daysAgo: 2, clock: -5)
-        XCTAssertEqual([early.hours, early.shift], [-5, -3])
-        rhythm.accept(early)
-        let times = rhythm.effectiveSchedule(
-            on: Date(), weekdayWake: ClockTime(hour: 7, minute: 0), weekdayBed: ClockTime(hour: 23, minute: 0)
-        )
-        XCTAssertEqual(times.wake, ClockTime(hour: 4, minute: 0))
-
-        XCTAssertEqual(try offer(5, daysAgo: 30, clock: -5).0.shift, -5, "long settled")
-        XCTAssertEqual(try offer(5, daysAgo: 0, clock: 5).0.shift, 5, "entered ahead of this flight")
-        XCTAssertEqual(try offer(-10, daysAgo: 0, clock: -8).0.shift, 6, "the shorter way around")
-
-        let (dayTrip, home) = try offer(5, daysAgo: 0, clock: -5)
-        XCTAssertTrue(dayTrip.isBackToNormal)
-        home.accept(dayTrip)
-        XCTAssertNil(home.travelPlan)
-        XCTAssertNil(TravelOffer(home))
-    }
-
-    func testThereIsNoScoreWithoutReadings() throws {
-        let model = makeLiveModel(hour: 9)
-        XCTAssertNil(model.circadianSummary.morningLight)
-        XCTAssertNil(model.circadianSummary.eveningLight)
-        let texts = try mainWindow("schedule", model: model, height: 2000).elements().map(\.text)
-        for name in ["Morning light", "Evening light"] {
-            let reading = try XCTUnwrap(texts.first { $0.hasPrefix(name) }, "\(texts)")
-            XCTAssertNil(reading.range(of: "^\(name), [0-9]", options: .regularExpression), reading)
-        }
-    }
-
-    func testPreviewBreathPlaysItOnce() throws {
-        let model = makeLiveModel(hour: 21)
-        func button() throws -> Element {
-            try XCTUnwrap(try mainWindow("schedule", model: model, height: 2000).elements().first { $0.name == "Preview breath" })
-        }
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            XCTAssertFalse(try button().isEnabled)
-            return
-        }
-        XCTAssertTrue(try button().isEnabled)
-        try button().press()
-        XCTAssertTrue(model.isBreathing)
-        XCTAssertFalse(try button().isEnabled, "one at a time")
-        model.cancelCandleBreath()
-        XCTAssertTrue(try button().isEnabled)
-    }
-
     /// VoiceOver moves a slider by the step it shows, and back to exactly nothing.
     func testFineTuningByStep() throws {
         let model = makeLiveModel(hour: 22)
@@ -483,109 +401,23 @@ final class ControlRoomRenderTests: XCTestCase {
 
     /// Left alone, the system's slider jumps 5% of its range: whole hours here, and no way to +5.5 h.
     func testArrowKeysMoveASliderByOneStep() throws {
-        struct Travel: View {
+        struct SteppedSlider: View {
             @State private var hours = 0.0
             var changed: (Double) -> Void
 
             var body: some View {
-                ControlSlider(title: "Time difference", value: $hours, range: -12 ... 12, step: 0.5, neutral: 0, reading: "", ends: ("", ""))
+                ControlSlider(title: "Offset", value: $hours, range: -12 ... 12, step: 0.5, neutral: 0, reading: "", ends: ("", ""))
                     .onChange(of: hours) { changed(hours) }
             }
         }
         var hours = 0.0
-        let stage = Stage(Travel { hours = $0 }, size: NSSize(width: 400, height: 60))
+        let stage = Stage(SteppedSlider { hours = $0 }, size: NSSize(width: 400, height: 60))
         stage.focus(try XCTUnwrap(stage.keyboardStops().first))
         let values = [NSRightArrowFunctionKey, NSUpArrowFunctionKey, NSLeftArrowFunctionKey, NSDownArrowFunctionKey].map { arrow in
             stage.press(arrow)
             return hours
         }
         XCTAssertEqual(values, [0.5, 1, 0.5, 0])
-    }
-
-    /// The light follows at once, without waiting for `AppModel` to hear of it.
-    func testADisplaysOffsetReachesItsPlan() throws {
-        let model = makeLiveModel(hour: 23)
-        let offset = try mainWindow("displays", model: model, height: 1200).elements().first { $0.name == "Color temperature offset" }
-        try XCTUnwrap(offset).increment()
-        XCTAssertEqual(model.displayManager.displays.first?.override.kelvinOffset, 50)
-        XCTAssertEqual(try XCTUnwrap(model.lastDisplayPlans[1]).target.kelvin, 1850, accuracy: 1)
-    }
-
-    func testTheLoupeSwitchIsTheModels() throws {
-        let model = makeModel()
-        func loupe() throws -> Element {
-            try XCTUnwrap(try mainWindow("intelligence", model: model, height: 2400).elements().first { $0.name == "Circular loupe" })
-        }
-        XCTAssertEqual(try loupe().help, "Hold ⌃⌥L for a circular loupe instead of full-screen peek.")
-        try loupe().press()
-        XCTAssertTrue(model.loupeModeEnabled)
-        try loupe().press()
-        XCTAssertFalse(model.loupeModeEnabled)
-    }
-
-    func testAnAppHasOneProfile() throws {
-        let model = makeModel()
-        let context = model.contextMonitor
-        let books = OpticalAppProfile(bundleID: "com.apple.iBooksX", appName: "Books", look: .preset(.reading))
-        context.appProfiles.set(books)
-        context.appProfiles.set(OpticalAppProfile(bundleID: "com.apple.Terminal", appName: "Terminal", look: .preset(.warm)))
-        var warmer = books
-        warmer.look = .custom(kelvin: 2700, dim: 0.7)
-        context.appProfiles.set(warmer)
-        XCTAssertEqual(context.appProfiles.map(\.appName), ["Books", "Terminal"])
-        XCTAssertEqual(context.appProfiles.first?.look, warmer.look)
-
-        func control(_ name: String, _ role: String) throws -> Element {
-            try XCTUnwrap(
-                try mainWindow("intelligence", model: model, height: 2400).elements().first { $0.name == name && $0.role == role }
-            )
-        }
-        try control("Terminal", "AXCheckBox").press()
-        XCTAssertEqual(context.appProfiles.map(\.enabled), [true, false])
-        try control("Remove Books", "AXButton").press()
-        XCTAssertEqual(context.appProfiles.map(\.appName), ["Terminal"])
-    }
-
-    /// The reason is what the light said. A bridge that didn't pair has no key, so it isn't listed as if it worked.
-    func testALightSaysWhyItFailed() async throws {
-        let sync = makeModel().roomSync
-        let refused = await sync.add(RoomLightDraft(kind: .hue, name: "Bridge", host: "not an address"))
-        XCTAssertEqual(refused, RoomLightError.invalidHost.localizedDescription)
-        XCTAssertTrue(sync.endpoints.isEmpty)
-        let added = await sync.add(RoomLightDraft(kind: .wled, host: " wled-desk.local "))
-        XCTAssertNil(added)
-        XCTAssertEqual(sync.endpoints.map(\.host), ["wled-desk.local"])
-        XCTAssertEqual(sync.endpoints.map(\.name), ["WLED"])
-
-        let endpoint = RoomLightEndpoint(name: "Desk lamp", kind: .hue, host: "192.168.1.20")
-        let health = RoomLightHealth(lastLatencyMs: 31, lastError: "unauthorized user", lastSuccessAt: nil)
-        let row = RoomLampRow(endpoint: endpoint, health: health, toggle: {}, remove: {}).background(Theme.coalRaised)
-        let texts = try Stage(row, size: NSSize(width: 400, height: 80)).elements().map(\.text)
-        XCTAssertTrue(texts.contains { $0.contains("unauthorized user") }, "\(texts)")
-    }
-
-    /// It would stay dark until the next change, which at night can be hours away. Off sends nothing: a command turns lamps on.
-    func testALightHearsTheCurrentLightOnceItIsSwitchedOn() throws {
-        let sync = makeModel().roomSync
-        sync.enabled = true
-        sync.addEndpoint(RoomLightEndpoint(name: "Desk lamp", kind: .wled, host: "wled-desk.local"))
-        var sends = 0
-        func press() throws {
-            let card = Stage(RoomLampsCard(sync: sync) { sends += 1 }, size: NSSize(width: 432, height: 300))
-            try XCTUnwrap(try card.elements().first { $0.role == "AXCheckBox" && $0.name == "Desk lamp" }).press()
-        }
-        try press()
-        XCTAssertEqual([sync.endpoints[0].enabled ? 1 : 0, sends], [0, 0])
-        try press()
-        XCTAssertEqual([sync.endpoints[0].enabled ? 1 : 0, sends], [1, 1])
-    }
-
-    /// Bonjour gives names. Only WLED's is also an address.
-    func testAFoundLightFillsInWhatItCan() {
-        for name in ["wled-desk", "kitchen"] {
-            XCTAssertEqual(RoomLightDraft(discovered: name), RoomLightDraft(kind: .wled, name: name, host: "\(name).local"))
-        }
-        XCTAssertEqual(RoomLightDraft(discovered: "Hue Bridge - 1A2B3C"), RoomLightDraft(kind: .hue, name: "Hue Bridge - 1A2B3C"))
     }
 
     func testANudgeIsDescribedByWhatItDoes() {
@@ -605,307 +437,9 @@ final class ControlRoomRenderTests: XCTestCase {
         XCTAssertTrue(texts.contains(credit), "\(texts)")
     }
 
-    // MARK: - Instruments & Visual Regressions
+    // MARK: - Visual Regressions
 
-    func testSpectralInstrumentRendersAndRespectsPinsAndOffsets() throws {
-        let weights = SpectralScience.weights(for: .displayP3)
-        let cases: [(name: String, kelvin: Double, dim: Double, darkroom: Bool, expectedHeader: String)] = [
-            ("spectral-night-dark", 2230, 0.78, false, "2,230 K · 78%"),
-            ("spectral-darkroom-dark", 1800, 0.65, true, "Pure red · 65%"),
-            ("spectral-neutral-dark", 6500, 1.0, false, "6,500 K · 100%"),
-        ]
-        for item in cases {
-            let lut = ColorScience.lutGains(
-                kelvin: item.kelvin,
-                dim: item.dim,
-                darkroom: item.darkroom,
-                darkroomMix: item.darkroom ? 1 : 0,
-                primaries: .displayP3,
-                useBradford: true
-            )
-            let light = LightGains(lut: lut)
-            let reading = SpectralScience.reading(light, weights)
-            let view = SpectralInstrumentView(
-                primaries: .displayP3,
-                light: light,
-                reading: reading,
-                kelvin: item.kelvin,
-                dim: item.dim,
-                isDarkroom: item.darkroom,
-                isPreviewing: false
-            )
-            .padding(16)
-            .frame(width: 464)
-            .background(Theme.coal)
-            .preferredColorScheme(.dark)
-
-            let size = NSSize(width: 464, height: NSHostingView(rootView: view).fittingSize.height)
-            let stage = Stage(view, size: size)
-            let picture = try stage.picture(item.name, scale: 3)
-            XCTAssertFalse(picture.isFlat, item.name)
-
-            let elements = try stage.elements()
-            let texts = elements.map(\.text)
-            let expectedSpoken = item.expectedHeader
-                .replacingOccurrences(of: " K", with: " kelvin")
-                .replacingOccurrences(of: " · ", with: ", ")
-                .replacingOccurrences(of: "%", with: " percent")
-            XCTAssertTrue(texts.contains(expectedSpoken), "\(item.name): \(texts)")
-            XCTAssertFalse(texts.contains("ipRGC 490 nm"), "legend row should be hidden from VoiceOver in \(item.name)")
-            for text in elements.filter({ $0.isText && $0.frame.width > 4 }) {
-                XCTAssertGreaterThanOrEqual(picture.faintestLine(in: text.frame), 4.5, "\"\(text.text)\" in \(item.name)")
-            }
-        }
-
-        // Scrubbing preview respects display pin and offsets on live model.
-        let pinnedModel = makeLiveModel(hour: 13)
-        pinnedModel.displayManager.setPinnedTrueColor(true, for: "uuid-1")
-        pinnedModel.scrub(to: 1, minute: 23 * 60 + 30)
-        let pinnedStage = Stage(
-            SpectralInstrumentView(model: pinnedModel).padding(16).frame(width: 464).background(Theme.coal),
-            size: NSSize(width: 464, height: 340)
-        )
-        let pinnedTexts = try pinnedStage.elements().map(\.text)
-        XCTAssertTrue(pinnedTexts.contains { $0.contains("6,500 kelvin") }, "\(pinnedTexts)")
-
-        let offsetModel = makeLiveModel(hour: 13)
-        offsetModel.displayManager.setKelvinOffset(-300, for: "uuid-1")
-        offsetModel.scrub(to: 1, minute: 23 * 60 + 30)
-        let offsetStage = Stage(
-            SpectralInstrumentView(model: offsetModel).padding(16).frame(width: 464).background(Theme.coal),
-            size: NSSize(width: 464, height: 340)
-        )
-        let offsetTexts = try offsetStage.elements().map(\.text)
-        XCTAssertTrue(offsetTexts.contains { $0.contains("1,500 kelvin") }, "\(offsetTexts)")
-    }
-
-    func testCircadianOrbitBusyRenders2x2GridAndTravelCopy() throws {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
-        let day = calendar.startOfDay(for: Date())
-        let now = calendar.date(bySettingHour: 20, minute: 30, second: 0, of: day)!
-        let sunrise = calendar.date(bySettingHour: 6, minute: 45, second: 0, of: day)!
-        let sunset = calendar.date(bySettingHour: 18, minute: 15, second: 0, of: day)!
-
-        let seek = DateInterval(
-            start: calendar.date(bySettingHour: 9, minute: 0, second: 0, of: day)!,
-            end: calendar.date(bySettingHour: 12, minute: 0, second: 0, of: day)!
-        )
-        let avoid = DateInterval(
-            start: calendar.date(bySettingHour: 19, minute: 30, second: 0, of: day)!,
-            end: calendar.date(bySettingHour: 23, minute: 30, second: 0, of: day)!
-        )
-        let prescription = LightPrescription(
-            direction: .earlier,
-            remainingHours: 4.5,
-            seek: seek,
-            avoid: avoid,
-            seekAwake: seek
-        )
-        let summary = CircadianSummary(
-            zone: .phaseDelay,
-            dlmoHour: 21.5,
-            cbtMinHour: 4.5,
-            sleepPressure: 0.78,
-            morningLight: 86,
-            eveningLight: nil,
-            prescription: prescription
-        )
-
-        let baseHour = Int(day.timeIntervalSince1970 / 3600)
-        let profile: [(offset: Int, phase: Phase, medi: Double, compliant: Bool)] = [
-            (7, .morning, 310, true), (8, .morning, 640, true), (9, .morning, 880, true),
-            (10, .day, 520, true), (11, .day, 410, true), (12, .day, 1200, true),
-            (13, .day, 740, true), (14, .day, 390, true), (15, .day, 280, true),
-            (16, .day, 190, true), (17, .day, 120, true), (18, .evening, 48, false),
-            (19, .evening, 22, false), (20, .evening, 6, true),
-        ]
-        let buckets = profile.map { entry in
-            HourBucket(
-                hour: baseHour + entry.offset,
-                day: 1,
-                phase: entry.phase,
-                seconds: 3600,
-                mediSeconds: entry.medi * 3600,
-                peakGlare: 0,
-                compliantSeconds: entry.compliant ? 3600 : 1200
-            )
-        }
-
-        let view = CircadianOrbitView(
-            summary: summary,
-            buckets: buckets,
-            dlmoDriftMinutesPerDay: 14,
-            wake: ClockTime(hour: 7, minute: 0),
-            bed: ClockTime(hour: 23, minute: 0),
-            solar: Solar.Events(sunrise: sunrise, sunset: sunset),
-            now: now
-        )
-        .padding(16)
-        .frame(width: 464)
-        .background(Theme.coal)
-        .preferredColorScheme(.dark)
-
-        let size = NSSize(width: 464, height: NSHostingView(rootView: view).fittingSize.height)
-        let stage = Stage(view, size: size)
-        let picture = try stage.picture("orbit-busy-dark", scale: 3)
-        XCTAssertFalse(picture.isFlat)
-
-        let elements = try stage.elements()
-        let texts = elements.map(\.text)
-        XCTAssertTrue(texts.contains { $0.contains("Withheld on travel") && $0.contains("No score yet") }, "\(texts)")
-        XCTAssertTrue(texts.contains { $0.contains("Dim light melatonin onset") }, "\(texts)")
-
-        // Balanced 2x2 grid: Sleep pressure & Morning light share row 1; Evening light & DLMO share row 2.
-        let pressure = try XCTUnwrap(elements.first { $0.text.hasPrefix("Sleep pressure") })
-        let morning = try XCTUnwrap(elements.first { $0.text.hasPrefix("Morning light") })
-        let evening = try XCTUnwrap(elements.first { $0.text.hasPrefix("Evening light") })
-        let dlmo = try XCTUnwrap(elements.first { $0.text.hasPrefix("Dim light melatonin onset") })
-        XCTAssertEqual(pressure.frame.minY, morning.frame.minY, accuracy: 2, "row 1 must align")
-        XCTAssertEqual(evening.frame.minY, dlmo.frame.minY, accuracy: 2, "row 2 must align")
-        XCTAssertGreaterThan(evening.frame.minY, pressure.frame.maxY, "2x2 grid has 2 rows")
-        XCTAssertEqual(pressure.frame.width, dlmo.frame.width, accuracy: 4, "equal tile widths")
-
-        for text in elements.filter({ $0.isText && $0.frame.width > 4 }) {
-            XCTAssertGreaterThanOrEqual(picture.faintestLine(in: text.frame), 4.5, "\"\(text.text)\" in orbit-busy-dark")
-        }
-    }
-
-    func testDisplayStageMultiDisplayRendersAndProtectsSmallBezels() throws {
-        let bt2020 = DisplayPrimaries(
-            red: .init(x: 0.7080, y: 0.2920),
-            green: .init(x: 0.1700, y: 0.7970),
-            blue: .init(x: 0.1310, y: 0.0460),
-            whitePoint: .init(x: 0.31271, y: 0.32902)
-        )
-        let builtIn = ManagedDisplay(
-            id: 1,
-            uuid: "built-in",
-            name: "Built-in XDR",
-            isBuiltIn: true,
-            profileName: "Display P3",
-            supportsHardwareBrightness: true,
-            primaries: .displayP3,
-            override: DisplayProfileOverride(),
-            isColorAppBypassed: false,
-            frame: CGRect(x: 0, y: 0, width: 1512, height: 982)
-        )
-        let external = ManagedDisplay(
-            id: 2,
-            uuid: "pro-xdr",
-            name: "Pro Display",
-            isBuiltIn: false,
-            profileName: "BT.2020",
-            supportsHardwareBrightness: false,
-            primaries: bt2020,
-            override: DisplayProfileOverride(),
-            isColorAppBypassed: false,
-            frame: CGRect(x: 1512, y: 0, width: 2560, height: 1440)
-        )
-        let identity = ColorScience.Matrix3x3(
-            m00: 1, m01: 0, m02: 0,
-            m10: 0, m11: 1, m12: 0,
-            m20: 0, m21: 0, m22: 1
-        )
-        let plans: [CGDirectDisplayID: PhotonDisplayPlan] = [
-            1: PhotonDisplayPlan(
-                displayID: 1,
-                target: DisplayEngine.Target(kelvin: 2230, dim: 0.80, darkroomMix: 0),
-                metamericMatrix: identity,
-                estimatedScreenMEDI: 8,
-                darkContentRelief: false,
-                glareClamped: false
-            ),
-            2: PhotonDisplayPlan(
-                displayID: 2,
-                target: DisplayEngine.Target(kelvin: 2450, dim: 0.72, darkroomMix: 0),
-                metamericMatrix: identity,
-                estimatedScreenMEDI: 11,
-                darkContentRelief: false,
-                glareClamped: true
-            ),
-        ]
-
-        let stageView = DisplayStageView(
-            displays: [builtIn, external],
-            plans: plans,
-            selectedID: .constant(2)
-        )
-        .apertureDisplays([1])
-        .padding(16)
-        .frame(width: 464)
-        .background(Theme.coal)
-        .preferredColorScheme(.dark)
-
-        let size = NSSize(width: 464, height: NSHostingView(rootView: stageView).fittingSize.height)
-        let stage = Stage(stageView, size: size)
-        let picture = try stage.picture("stage-multi-dark", scale: 2)
-        XCTAssertFalse(picture.isFlat)
-
-        let buttons = try stage.elements().filter { $0.role == "AXButton" }
-        XCTAssertEqual(buttons.count, 2)
-        XCTAssertFalse(buttons[0].frame.intersects(buttons[1].frame), "bezels must never overlap")
-        XCTAssertTrue(buttons.contains { $0.name.contains("2,230 kelvin") && $0.name.contains("Aperture") }, "\(buttons.map(\.name))")
-        XCTAssertTrue(buttons.contains { $0.name.contains("BT.2020") && $0.name.contains("Glare clamp") }, "\(buttons.map(\.name))")
-
-        // Darkroom formatting renders "Pure red".
-        let darkroomPlan = PhotonDisplayPlan(
-            displayID: 1,
-            target: DisplayEngine.Target(kelvin: 1800, dim: 0.55, darkroomMix: 1),
-            metamericMatrix: identity,
-            estimatedScreenMEDI: 1,
-            darkContentRelief: false,
-            glareClamped: false
-        )
-        let darkroomStage = Stage(
-            DisplayStageView(displays: [builtIn, external], plans: [1: darkroomPlan], selectedID: .constant(1))
-                .padding(16)
-                .frame(width: 464)
-                .background(Theme.coal),
-            size: NSSize(width: 464, height: 220)
-        )
-        XCTAssertTrue(try darkroomStage.elements().contains { $0.name.contains("Pure red") })
-
-        // Small bezel protection: 4 displays side by side never overlap.
-        let four: [ManagedDisplay] = (1 ... 4).map { index in
-            let originX = CGFloat(index - 1) * 1920
-            return ManagedDisplay(
-                id: CGDirectDisplayID(index),
-                uuid: "tiny-\(index)",
-                name: "Display \(index)",
-                isBuiltIn: index == 1,
-                profileName: "BT.2020",
-                supportsHardwareBrightness: false,
-                primaries: bt2020,
-                override: DisplayProfileOverride(),
-                isColorAppBypassed: false,
-                frame: CGRect(x: originX, y: 0, width: 1920, height: 1080)
-            )
-        }
-        let tinyStage = Stage(
-            DisplayStageView(displays: four, plans: plans, selectedID: .constant(1))
-                .frame(width: 432)
-                .background(Theme.coal),
-            size: NSSize(width: 432, height: 168)
-        )
-        let tinyButtons = try tinyStage.elements().filter { $0.role == "AXButton" }
-        XCTAssertEqual(tinyButtons.count, 4)
-        for i in 0 ..< tinyButtons.count {
-            for j in (i + 1) ..< tinyButtons.count {
-                XCTAssertFalse(tinyButtons[i].frame.intersects(tinyButtons[j].frame), "tiny bezels \(i) & \(j) overlapped")
-            }
-        }
-    }
-
-    func testFullHeightBusyTabsRenderWithoutClipping() throws {
-        let lightPicture = try mainWindow("light", model: makeBusyModel(), height: 1040).picture("tab-light-full-dark")
-        XCTAssertFalse(lightPicture.isFlat(in: CGRect(x: 200, y: 600, width: 420, height: 380)), "SpectralInstrumentView below fold")
-
-        let schedulePicture = try mainWindow("schedule", model: makeBusyModel(), height: 1280).picture("tab-schedule-full-dark")
-        XCTAssertFalse(schedulePicture.isFlat(in: CGRect(x: 200, y: 600, width: 420, height: 580)), "CircadianOrbitView & Travel below fold")
-    }
-
-    func testInactiveDialMasterSwitchHUDAndSensorlessToggleRegressions() throws {
+    func testInactiveDialMasterSwitchAndHUDRegressions() throws {
         // 1. Inactive DayDial ring is strictly monochrome (no warm amber bleed on bottom arc).
         let offModel = makeLiveModel(hour: 21)
         offModel.enabled = false
@@ -942,16 +476,6 @@ final class ControlRoomRenderTests: XCTestCase {
         let lightHUD = try Stage(CoalHUDView(state: hudState), size: hudSize, appearance: .aqua).picture(scale: 2)
         let sample = CGPoint(x: hudSize.width - 10, y: hudSize.height / 2)
         XCTAssertLessThan(lightHUD.color(at: sample).distance(to: darkHUD.color(at: sample)), 0.04, "light HUD must not wash out")
-
-        // 4. Sensorless Mac shows Ambient light fusion toggle visually OFF without mutating model preference.
-        let sensorless = makeModel()
-        sensorless.ambientFusionEnabled = true
-        if sensorless.ambientSensor.lux == nil, !sensorless.ambientSensor.isAvailable {
-            let roomStage = mainWindow("room", model: sensorless, height: 1200)
-            let fusion = try XCTUnwrap(try roomStage.elements().first { $0.name == "Ambient light fusion" })
-            XCTAssertFalse(fusion.isEnabled)
-            XCTAssertTrue(sensorless.ambientFusionEnabled, "must not mutate user preference")
-        }
     }
 
     // MARK: - Models
@@ -1031,16 +555,6 @@ final class ControlRoomRenderTests: XCTestCase {
         model.displaysShowing = { _ in displays }
         model.addColorApp(bundleID: Bundle.main.bundleIdentifier ?? "", name: "Host")
         model.tick(now: time)
-    }
-
-    private func daysAgo(_ days: Int) -> Date {
-        Calendar.current.date(byAdding: .day, value: -days, to: Date())!
-    }
-
-    /// As if the Mac had just landed `hours` away from the zone it knows.
-    private func moveClock(of rhythm: CircadianRhythm, by hours: Double) throws {
-        let seconds = TimeZone.current.secondsFromGMT() + Int(hours * 3600)
-        rhythm.checkTimezoneJump(current: try XCTUnwrap(TimeZone(secondsFromGMT: seconds)))
     }
 
     private func panelStates() -> [(name: String, model: AppModel, now: Date)] {

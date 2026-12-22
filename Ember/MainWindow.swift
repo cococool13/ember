@@ -81,11 +81,8 @@ struct MainWindowView: View {
         NavigationSplitView {
             List(selection: $selection) {
                 sidebarRow("Your light", symbol: "sun.max", tag: "light").tag("light")
-                sidebarRow("Displays", symbol: "display", tag: "displays").tag("displays")
-                sidebarRow("Room & sensor", symbol: "lightbulb.led", tag: "room").tag("room")
                 // `LaunchSmokeTests` looks for this name.
                 sidebarRow("Sleep schedule", symbol: "moon", tag: "schedule").tag("schedule")
-                sidebarRow("Intelligence", symbol: "sparkles", tag: "intelligence").tag("intelligence")
                 sidebarRow("About", symbol: "info.circle", tag: "about").tag("about")
             }
             .focused($isSidebarFocused)
@@ -112,10 +109,7 @@ struct MainWindowView: View {
 
     @ViewBuilder private var detail: some View {
         switch selection {
-        case "displays": DisplaysControlPane().navigationTitle("Displays")
-        case "room": RoomSyncControlPane().navigationTitle("Room & sensor")
-        case "schedule": RhythmControlPane().navigationTitle("Sleep schedule")
-        case "intelligence": IntelligenceControlPane().navigationTitle("Intelligence")
+        case "schedule": SleepSchedulePane().navigationTitle("Sleep schedule")
         case "about": AboutPane().navigationTitle("About")
         default: LightControlPane().navigationTitle("Your light")
         }
@@ -164,15 +158,52 @@ private struct LightControlPane: View {
                 .environment(\.panelClockRunning, true)
                 .frame(maxWidth: .infinity)
             NudgeCard()
-            spectralInstrumentSlot
         }
         // The arrow keys and VoiceOver leave a preview on screen, and the way back is here.
         .onDisappear { model.endScrub() }
     }
+}
 
-    /// The spectral observatory replaces the plain numeric summary card.
-    private var spectralInstrumentSlot: some View {
-        SpectralInstrumentView(model: model)
+// MARK: - Sleep schedule
+
+private struct SleepSchedulePane: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        ControlPane {
+            SleepTimesCard(rhythm: model.rhythm, wake: $model.wake, bed: $model.bed, strength: $model.strength)
+        }
+    }
+}
+
+private struct SleepTimesCard: View {
+    @ObservedObject var rhythm: CircadianRhythm
+    @Binding var wake: ClockTime
+    @Binding var bed: ClockTime
+    @Binding var strength: NightStrength
+
+    var body: some View {
+        CoalCard(rhythm.weekend.enabled ? "Weekdays" : "Every day") {
+            HStack(spacing: 12) {
+                ClockField(title: "Wake", symbol: "sunrise", time: $wake)
+                ClockField(title: "Bedtime", symbol: "moon", time: $bed)
+            }
+            ControlRule()
+            ControlToggle("Different times on weekends", isOn: $rhythm.weekend.enabled)
+            if rhythm.weekend.enabled {
+                HStack(spacing: 12) {
+                    ClockField(title: "Weekend wake", symbol: "sunrise", time: $rhythm.weekend.wake)
+                    ClockField(title: "Weekend bedtime", symbol: "moon", time: $rhythm.weekend.bed)
+                }
+            }
+            ControlRule()
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Night light")
+                    .font(.system(size: 13))
+                    .accessibilityHidden(true)
+                ControlSegments(name: "Night light", options: NightStrength.allCases, selection: $strength, label: \.label)
+            }
+        }
     }
 }
 
@@ -208,7 +239,6 @@ private struct NudgeCard: View {
                     ends: ("Dimmer", "Brighter")
                 )
             }
-            ControlNote("Added to the schedule on every display until you reset it or quit Ember.")
         } accessory: {
             Button("Reset") { model.resetManualOverride() }
                 .buttonStyle(ControlPillStyle())
