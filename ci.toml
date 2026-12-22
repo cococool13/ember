@@ -35,3 +35,7 @@ cmd = "ci gitleaks --full"
 [[stages]]
 name = "fleet-guard"
 cmd = '[ -f "$HOME/.agents/checks/fleet-agent-guard.py" ] && python3 "$HOME/.agents/checks/fleet-agent-guard.py" --repo .'
+
+# A change that touches only these paths skips the check. Nightly always runs everything.
+[scope]
+app = ["!site/*", "!docs/*", "!design/*", "!*.md"]
