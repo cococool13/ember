@@ -89,18 +89,15 @@ if (curve && input && clock && readout && fill && headEl) {
   input.addEventListener('input', () => show(Number(input.value)));
 }
 
-/* ---- the three nights: each chip is that night's real screen white ---- */
-const c = curve;
-if (c) {
+/* ---- the three nights: each row is lit by that night's real screen white ---- */
+if (curve) {
   document.querySelectorAll('.night').forEach((n) => {
     const row = /** @type {HTMLElement} */ (n);
-    const chip = /** @type {HTMLElement | null} */ (
-      row.querySelector('.night-chip')
-    );
-    if (!chip) return;
-    chip.style.setProperty(
+    row.style.setProperty(
       '--chip',
-      c.css(c.gains(Number(row.dataset.k), Number(row.dataset.dim))),
+      curve.css(
+        curve.gains(Number(row.dataset.k), Number(row.dataset.dim)),
+      ),
     );
   });
 }

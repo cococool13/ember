@@ -130,20 +130,17 @@ h2 { font: 700 clamp(32px, 4.2vw, 64px)/0.98 var(--face); letter-spacing: -0.035
 .curve .fine { margin-top: var(--s4); max-width: 46em; }
 @media (prefers-reduced-motion: reduce) { .clock { transition: none; } }
 
-/* ---------- Three nights ---------- */
-.nights { padding-block: var(--s8); border-top: 1px solid var(--rule); }
+/* ---------- Three nights: each row is lit by that night's real screen white ---------- */
+.nights { padding-block: var(--s8) 0; border-top: 1px solid var(--rule); }
 .night-rows { list-style: none; padding: 0; margin: var(--s6) 0 0; }
-.night { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--s5); padding: var(--s3) var(--gutter) var(--s4); border-top: 1px solid var(--rule); }
-.night:last-child { border-bottom: 1px solid var(--rule); }
-.night-word { font: 700 min(11.5vw, 210px)/0.8 var(--face); letter-spacing: var(--track-display); text-transform: uppercase; white-space: nowrap; }
-.night-chip { display: grid; grid-template-columns: 56px minmax(0, 15em); gap: var(--s2) var(--s4); align-items: start; padding-bottom: 0.4em; color: var(--ash-2); font-size: 15px; line-height: 1.4; }
-.night-chip::before { content: ""; grid-row: span 2; width: 56px; aspect-ratio: 1; border-radius: 50%; background: var(--chip, var(--ember)); box-shadow: inset 0 0 0 1px rgb(239 228 214 / 0.12); }
-.night-chip b { color: var(--ash); font-weight: 600; font-variant-numeric: tabular-nums; }
+.night { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 17em); align-items: center; gap: var(--s5); padding: var(--s5) var(--gutter); background: var(--chip, var(--coal-raised)); color: #fff; }
+.night-word { margin-left: -0.05em; font: 700 min(11.5vw, 210px)/0.8 var(--face); letter-spacing: var(--track-display); text-transform: uppercase; white-space: nowrap; }
+.night-note { font-size: 17px; line-height: 1.4; }
+.night-note b { display: block; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* ---------- Stays out of your way ---------- */
-.way { background: var(--coal-raised); padding-block: var(--s8); margin-top: var(--s8); }
+.way { background: var(--coal-raised); padding-block: var(--s8); }
 .way-grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: var(--s7); align-items: start; }
-.way-shot { margin-top: calc(-1 * var(--s8) - var(--s7)); }
 .way-shot img { width: 100%; max-width: 420px; margin-inline: auto; filter: drop-shadow(0 30px 40px rgb(9 4 2 / 0.6)); }
 .way-shot figcaption { margin-top: var(--s3); text-align: center; color: var(--ash-2); font-size: 14px; }
 .ledger { margin-top: var(--s6); }
@@ -208,12 +205,11 @@ h2 { font: 700 clamp(32px, 4.2vw, 64px)/0.98 var(--face); letter-spacing: -0.035
 /* ---------- Narrow ---------- */
 @media (max-width: 860px) {
   .curve-head, .way-grid, .faq { grid-template-columns: minmax(0, 1fr); }
-  .way-shot { margin-top: calc(-1 * var(--s8)); }
   .way-shot img { max-width: 300px; }
   .night { grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
   .ledger div { grid-template-columns: minmax(0, 1fr); gap: var(--s1); }
-  .curve, .nights, .way, .faq { padding-block: var(--s7); }
-  .way { margin-top: var(--s7); }
+  .curve, .way, .faq { padding-block: var(--s7); }
+  .nights { padding-top: var(--s7); }
   .band { height: 40px; }
 }
 @media (max-width: 480px) {
