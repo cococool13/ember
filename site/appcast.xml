@@ -9,12 +9,12 @@
     <description>Ember updates</description>
     <language>en</language>
     <item>
-      <title>Ember 0.9.0</title>
-      <pubDate>Tue, 22 Dec 2026 17:34:29 +0000</pubDate>
-      <sparkle:version>12</sparkle:version>
-      <sparkle:shortVersionString>0.9.0</sparkle:shortVersionString>
+      <title>Ember 0.10.0</title>
+      <pubDate>Wed, 23 Dec 2026 18:09:04 +0000</pubDate>
+      <sparkle:version>13</sparkle:version>
+      <sparkle:shortVersionString>0.10.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <enclosure url="https://ember.cohencool.workers.dev/downloads/0.9.0/Ember.dmg" length="6625781" type="application/octet-stream" sparkle:edSignature="saoYRC5MaNo7hC2Tvg/1KgzS2lgsAO0x7gB2ELcFWhyayY79UgOCaq82TZ1WJEWe7Pbxe65XVpvnwX2dyQTIDQ=="/>
+      <enclosure url="https://ember.cohencool.workers.dev/downloads/0.10.0/Ember.dmg" length="5682180" type="application/octet-stream" sparkle:edSignature="eHNChVUV6T7j4XeFYxT8IwF2nLE7Fm5f1gzFhFnwprgzRNapCi99hou4jfKtcXwrz94t0R0OkNpuyoIKxQwlBg=="/>
     </item>
   </channel>
 </rss>
