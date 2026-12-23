@@ -68,43 +68,55 @@ vec3 env(vec3 r,vec3 p){
   pg=mix(dark,pg,smoothstep(-.015,-.16,e));
   return e>0.?sky:pg;
 }
+/* one ray at the form: premultiplied colour, and how face-on the hit is (0 at the silhouette) */
+vec4 form(vec2 q,out float face){
+  face=1.;
+  if(dot(q,q)>=1.21)return vec4(0.);
+  vec3 ro=vec3(0.,0.,5.),rd=normalize(vec3(q,-5.));
+  float b=dot(ro,rd),h=b*b-(25.-1.21);
+  if(h<=0.)return vec4(0.);
+  h=sqrt(h);float t=-b-h,t1=-b+h,md=1e3,mt=t;bool hit=false;
+  for(int i=0;i<120;i++){float d=map(ro+rd*t);if(d<md){md=d;mt=t;}if(d<.0012){hit=true;break;}t+=max(d,.0024);if(t>t1)break;}
+  float cov=hit?1.:1.-smoothstep(0.,1.7/uR,md);
+  if(cov<=0.)return vec4(0.);
+  if(!hit)t=mt;
+  vec3 p=ro+rd*t;
+  vec3 pc=vec3(p.xy*(uR/uR0),p.z);
+  vec3 n=nrm(p),r=reflect(rd,n);
+  face=hit?max(dot(n,-rd),0.):0.;
+  vec3 col=env(r,pc);
+  float ao=clamp(map(p+n*.09)/(.09*SAFE),0.,1.);
+  col*=mix(.42,1.,ao);
+  col=mix(col,vec3(1.),.07*pow(1.-max(dot(n,-rd),0.),4.));
+  col*=vec3(.965,.972,.985);
+  /* smoked chrome: the mark is a dark disc, so the softbox lands as a warm sheen, never a white hole */
+  col=min(col,vec3(1.35));
+  col=col*vec3(.26,.225,.2)+pow(col,vec3(4.))*vec3(.115,.095,.078);
+  /* the silhouette sinks into shadow instead of catching stray letters */
+  col*=smoothstep(0.,.3,face)*.8+.2;
+  /* the ember crescent: glazed enamel, hot on the middle of the limb, deep at the tips */
+  vec3 o=uM*p;
+  float cr=crescent(o);
+  if(cr>0.){
+    if(o.z<0.)o.x=-o.x;float c=cos(TILT),s=sin(TILT);
+    vec2 m=vec2(c*o.x+s*o.y,c*o.y-s*o.x)/(LA*.9);
+    float hot=length(m-vec2(.92,0.));
+    vec3 glaze=mix(vec3(1.,.74,.46),vec3(.86,.41,.2),smoothstep(0.,.6,hot));
+    glaze=mix(glaze,vec3(.478,.165,.07),smoothstep(.6,1.3,hot));
+    float fr=pow(1.-max(dot(n,-rd),0.),3.);
+    col=mix(col,glaze*(.8+.2*ao)+col*.22,cr*(1.-.4*fr));
+  }
+  return vec4(col,1.)*cov;
+}
 void main(){
   vec2 pix=vec2(gl_FragCoord.x,uRes.y-gl_FragCoord.y);
   vec2 q=(pix-uC)/uR,q0=(pix-uC)/uR0;
-  vec4 obj=vec4(0.);
-  if(dot(q,q)<1.21){
-    vec3 ro=vec3(0.,0.,5.),rd=normalize(vec3(q,-5.));
-    float b=dot(ro,rd),h=b*b-(25.-1.21);
-    if(h>0.){
-      h=sqrt(h);float t=-b-h,t1=-b+h,md=1e3,mt=t;bool hit=false;
-      for(int i=0;i<120;i++){float d=map(ro+rd*t);if(d<md){md=d;mt=t;}if(d<.0012){hit=true;break;}t+=max(d,.0024);if(t>t1)break;}
-      float cov=hit?1.:1.-smoothstep(0.,1.7/uR,md);
-      if(cov>0.){
-        if(!hit)t=mt;
-        vec3 p=ro+rd*t;
-        vec3 pc=vec3(p.xy*(uR/uR0),p.z);
-        vec3 n=nrm(p),r=reflect(rd,n);
-        vec3 col=env(r,pc);
-        float ao=clamp(map(p+n*.09)/(.09*SAFE),0.,1.);
-        col*=mix(.42,1.,ao);
-        col=mix(col,vec3(1.),.07*pow(1.-max(dot(n,-rd),0.),4.));
-        col*=vec3(.965,.972,.985);
-        /* smoked chrome: the mark is a dark disc, so the body keeps only its hottest highlights */
-        col=col*vec3(.30,.27,.25)+pow(col,vec3(4.))*.7;
-        /* the ember crescent: glazed enamel, hot on the middle of the limb, deep at the tips */
-        float cr=crescent(uM*p);
-        if(cr>0.){
-          vec3 o=uM*p;if(o.z<0.)o.x=-o.x;float c=cos(TILT),s=sin(TILT);
-          vec2 m=vec2(c*o.x+s*o.y,c*o.y-s*o.x)/(LA*.9);
-          float hot=length(m-vec2(.92,0.));
-          vec3 glaze=mix(vec3(1.,.886,.737),vec3(.8,.392,.216),smoothstep(0.,.55,hot));
-          glaze=mix(glaze,vec3(.478,.165,.07),smoothstep(.55,1.25,hot));
-          float fr=pow(1.-max(dot(n,-rd),0.),3.);
-          col=mix(col,glaze*(.78+.22*ao)+col*.16,cr*(1.-.55*fr));
-        }
-        obj=vec4(col,1.)*cov;
-      }
-    }
+  float face,f2;
+  vec4 obj=form(q,face);
+  /* the silhouette and the rim take four more rays; the faces need one */
+  if(face<.45){
+    float e=.375/uR,g=.125/uR;
+    obj=.25*(form(q+vec2(g,e),f2)+form(q+vec2(-e,g),f2)+form(q+vec2(e,-g),f2)+form(q+vec2(-g,-e),f2));
   }
   float sh=0.;
   if(obj.a<.999){
