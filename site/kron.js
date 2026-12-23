@@ -158,6 +158,20 @@ export function splitLetters(/** @type {HTMLElement} */ head) {
   });
 }
 
+/** On a phone YOUR MAC and AFTER SUNSET take two rows each, so the type is twice the size and fills the screen. */
+export function stackRows(/** @type {HTMLElement} */ head) {
+  head.querySelectorAll('.krn-row').forEach((n) => {
+    const row = /** @type {HTMLElement} */ (n);
+    const words = row.querySelectorAll('.krn-w');
+    if (words.length < 2 || (words[0].textContent || '').trim() === '&') return;
+    const next = /** @type {HTMLElement} */ (row.cloneNode(false));
+    row.dataset.a = 'left';
+    next.dataset.a = 'right';
+    next.appendChild(words[1]);
+    row.after(next);
+  });
+}
+
 /** "#1A1512" → [26, 21, 18] */
 export function hexRgb(/** @type {string} */ hex) {
   const h = hex.replace('#', '');
@@ -190,6 +204,7 @@ export function mountKron(el, options = {}) {
   const head = /** @type {HTMLElement} */ (el.querySelector('.krn-head'));
   const nav = /** @type {HTMLElement} */ (el.querySelector('.krn-nav'));
   if (!cv || !head || !nav) return () => {};
+  if (el.clientWidth <= 640) stackRows(head);
   splitLetters(head);
   el.setAttribute('data-split', '1');
   const rowEls = Array.from(el.querySelectorAll('.krn-row')).map(
@@ -311,7 +326,8 @@ export function mountKron(el, options = {}) {
     const w1 = wordBox[1]?.[0],
       w3 = wordBox[3]?.[0],
       w0b = wordBox[0]?.[wordBox[0].length - 1];
-    R0 = Math.max(40, Math.min(F * 0.95, W * 0.2));
+    const stacked = rowEls.length > 4;
+    R0 = Math.max(40, Math.min(F * 0.95, W * (stacked ? 0.25 : 0.2)));
     // the loop: down into a gap (low), over the letters (high), into the next gap
     anchors = [
       { x: gap(0), y: cy(0) + rh * 0.08, h: 0.86 },
@@ -338,6 +354,17 @@ export function mountKron(el, options = {}) {
       },
       { x: L + (Rt - L) * 0.3, y: cy(1) + rh * 0.38, h: 2.45 },
     ];
+    // stacked: the same rhythm of low gaps and high passes, down the ragged edges of the tall type
+    if (stacked)
+      anchors = [
+        { x: Rt - R0, y: cy(0), h: 0.86 },
+        { x: (L + Rt) / 2, y: cy(1) + rh * 0.5, h: 2.05 },
+        { x: L + R0, y: cy(1), h: 0.9 },
+        { x: (L + Rt) / 2, y: cy(2) + rh * 0.55, h: 2.3 },
+        { x: L + (Rt - L) * 0.34, y: cy(3), h: 0.86 },
+        { x: Rt - R0, y: cy(4), h: 1.2 },
+        { x: (L + Rt) / 2, y: cy(2), h: 2.45 },
+      ];
     anchors.forEach((a) => {
       a.x = Math.max(R0 * 0.92, Math.min(W - R0 * 0.92, a.x));
       a.y = Math.max(R0 * 1.02, Math.min(H - R0 * 0.9, a.y));

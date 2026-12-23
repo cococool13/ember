@@ -81,7 +81,7 @@ h2 { font: 700 clamp(32px, 4.2vw, 64px)/0.98 var(--face); letter-spacing: -0.035
 .krn-links a:last-child::after { transform: scaleX(1); background: var(--ember); }
 .krn-root :focus-visible { outline: 2px solid var(--krn-ink); outline-offset: 4px; border-radius: 2px; }
 .krn-head { position: absolute; left: 1.5cqi; right: 1.5cqi; bottom: 1.05cqi; margin: 0; font-size: var(--krn-f, 15.2cqi); font-weight: 700; line-height: 0.8; letter-spacing: var(--track-display); display: flex; flex-direction: column; z-index: 1; user-select: none; -webkit-user-select: none; text-transform: uppercase; }
-.krn-row { display: flex; height: 0.8em; white-space: nowrap; justify-content: flex-start; }
+.krn-row { display: flex; flex: none; height: 0.8em; white-space: nowrap; justify-content: flex-start; }
 .krn-row[data-a="spread"] { justify-content: space-between; }
 .krn-row[data-a="right"] { justify-content: flex-end; gap: 0.22em; }
 .krn-w { display: block; white-space: nowrap; margin-left: -0.055em; }
@@ -187,7 +187,7 @@ h2 { font: 700 clamp(32px, 4.2vw, 64px)/0.98 var(--face); letter-spacing: -0.035
 .footer nav { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s5); }
 .footer a { display: inline-block; padding-block: 6px; text-decoration: none; }
 .footer a:hover { color: var(--ash); }
-.mark-link { display: inline-flex; align-items: center; gap: var(--s2); color: var(--ash); font-weight: 600; font-size: 17px; }
+.footer .mark-link { display: inline-flex; align-items: center; gap: var(--s2); color: var(--ash); font-weight: 600; font-size: 17px; }
 .mark-disc { fill: #171717; stroke: var(--ember); stroke-opacity: 0.55; stroke-width: 0.8; }
 .mark-crescent { fill: var(--ember); }
 
