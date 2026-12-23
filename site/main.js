@@ -1,5 +1,5 @@
 // @ts-check
-import { mountKron } from './kron.js';
+import { mountKron } from './kron.js?v=2';
 
 /**
  * @typedef {{ kelvin: number; dim: number; phase: string }} LightState
@@ -25,18 +25,22 @@ const fitters = Array.from(document.querySelectorAll('[data-fit]')).map(
 const fitOne = (/** @type {HTMLElement} */ el) => {
   const box = el.parentElement;
   if (!box) return;
-  const cs = getComputedStyle(el);
-  const pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
-  const avail = box.clientWidth - pad;
   // Fit to a fixed sample (the widest clock label), so the size never jumps while scrubbing.
   const text = el.textContent;
   if (el.dataset.fit) el.textContent = el.dataset.fit;
-  el.style.fontSize = '100px';
   el.style.width = 'max-content';
-  const w = el.getBoundingClientRect().width - pad || 1;
+  let size = 100;
+  // The side padding is partly in em, so it moves with the size: measure, scale, measure again.
+  for (let i = 0; i < 3; i++) {
+    el.style.fontSize = `${size}px`;
+    const cs = getComputedStyle(el);
+    const pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+    const w = el.getBoundingClientRect().width - pad || 1;
+    size *= (box.clientWidth - pad) / w;
+  }
   el.style.width = '';
   el.textContent = text;
-  el.style.fontSize = `${Math.max(32, Math.floor((avail * 100) / w))}px`;
+  el.style.fontSize = `${Math.max(32, Math.floor(size))}px`;
 };
 const fitAll = () => fitters.forEach(fitOne);
 fitAll();

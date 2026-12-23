@@ -154,7 +154,7 @@ h2 { font: 700 clamp(32px, 4.2vw, 64px)/0.98 var(--face); letter-spacing: -0.035
 
 /* ---------- $9 once: the inverted poster ---------- */
 .get { background: var(--ash); color: var(--coal); padding-block: var(--s7) var(--s8); container-type: inline-size; }
-.price { padding-inline: calc(var(--gutter) - 0.03em); font: 700 30cqi/0.82 var(--face); letter-spacing: var(--track-display); text-transform: uppercase; white-space: nowrap; }
+.price { padding-inline: calc(var(--gutter) - 0.055em) var(--gutter); font: 700 30cqi/0.82 var(--face); letter-spacing: var(--track-display); text-transform: uppercase; white-space: nowrap; }
 .get-body { margin-top: var(--s6); }
 .get .lede, .get .facts { color: var(--coal-2); }
 .get .lede { margin-top: 0; }
