@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The Ember mark: a disc with its lit side toward the lower right, like the
 /// sun going down, cut by an elliptical terminator as on a real sphere.
-/// `scripts/make-icon.py` draws the app icon from the same numbers.
+/// The app icon (`design/icon/ember.png`) is the same mark as a lit object.
 enum EmberGeometry {
     static let tilt = 28.0 * Double.pi / 180
     static let iconTerminator = 0.42
