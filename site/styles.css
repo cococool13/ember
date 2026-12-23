@@ -150,10 +150,10 @@ h2 { font: 700 clamp(32px, 4.2vw, 64px)/0.98 var(--face); letter-spacing: -0.035
 .ledger dd { color: var(--ash-2); }
 
 /* ---------- $9 once: the inverted poster ---------- */
-.get { overflow-x: clip; background: var(--ash); color: var(--coal); padding-block: var(--s7) var(--s8); container-type: inline-size; }
+.get { background: var(--ash); color: var(--coal); padding-block: var(--s7) var(--s8); container-type: inline-size; }
 .price { padding-inline: calc(var(--gutter) - 0.055em) var(--gutter); font: 700 30cqi/0.82 var(--face); letter-spacing: var(--track-display); text-transform: uppercase; white-space: nowrap; }
 .get-body { position: relative; margin-top: var(--s6); }
-.get-icon { position: absolute; top: calc(-1 * var(--s4)); right: calc(var(--gutter) - 28px); width: 288px; }
+.get-icon { position: absolute; top: calc(-1 * var(--s4)); right: calc(var(--gutter) - 4px); width: 264px; height: 288px; object-fit: cover; object-position: 0 0; }
 .get .lede, .get .facts { color: var(--coal-2); }
 .get .lede { margin-top: 0; }
 .cta-row { display: flex; flex-wrap: wrap; gap: var(--s3); margin-block: var(--s5); }
@@ -212,7 +212,7 @@ h2 { font: 700 clamp(32px, 4.2vw, 64px)/0.98 var(--face); letter-spacing: -0.035
   .curve, .way, .faq { padding-block: var(--s7); }
   .nights { padding-top: var(--s7); }
   .band { height: 40px; }
-  .get-icon { position: static; width: 144px; margin: var(--s5) -14px 0; }
+  .get-icon { position: static; width: 144px; height: 144px; margin: var(--s5) -14px 0; }
 }
 @media (max-width: 480px) {
   .band-ticks span:nth-child(2n) { visibility: hidden; }

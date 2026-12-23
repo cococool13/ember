@@ -158,7 +158,7 @@ export function splitLetters(/** @type {HTMLElement} */ head) {
   });
 }
 
-/** On a phone YOUR MAC and AFTER SUNSET take two rows each, so the type is twice the size and fills the screen. */
+/** On a phone or an upright tablet YOUR MAC and AFTER SUNSET take two rows each, so the type is twice the size and fills the screen. */
 export function stackRows(/** @type {HTMLElement} */ head) {
   head.querySelectorAll('.krn-row').forEach((n) => {
     const row = /** @type {HTMLElement} */ (n);
@@ -204,7 +204,8 @@ export function mountKron(el, options = {}) {
   const head = /** @type {HTMLElement} */ (el.querySelector('.krn-head'));
   const nav = /** @type {HTMLElement} */ (el.querySelector('.krn-nav'));
   if (!cv || !head || !nav) return () => {};
-  if (el.clientWidth <= 640) stackRows(head);
+  if (el.clientWidth <= 640 || el.clientHeight > el.clientWidth * 1.15)
+    stackRows(head);
   splitLetters(head);
   el.setAttribute('data-split', '1');
   const rowEls = Array.from(el.querySelectorAll('.krn-row')).map(
@@ -256,7 +257,11 @@ export function mountKron(el, options = {}) {
     const cs = getComputedStyle(head);
     const availW = head.clientWidth,
       padB = parseFloat(cs.bottom) || 0;
-    const availH = H - nav.offsetHeight - padB - Math.max(6, W * 0.006);
+    const stacked = rowEls.length > 4;
+    // stacked on a tablet, the type leaves the note a strip under the nav
+    const strip = stacked && W > 640 ? 96 : 0;
+    const availH =
+      H - nav.offsetHeight - padB - Math.max(6, W * 0.006) - strip;
     let widest = 1;
     if (meas) {
       meas.font = `700 100px ${FACE}`;
@@ -326,7 +331,6 @@ export function mountKron(el, options = {}) {
     const w1 = wordBox[1]?.[0],
       w3 = wordBox[3]?.[0],
       w0b = wordBox[0]?.[wordBox[0].length - 1];
-    const stacked = rowEls.length > 4;
     R0 = Math.max(40, Math.min(F * 0.95, W * (stacked ? 0.25 : 0.2)));
     // the loop: down into a gap (low), over the letters (high), into the next gap
     anchors = [
@@ -377,7 +381,7 @@ export function mountKron(el, options = {}) {
         const g = w1 ? Rt - w1.r : 0;
         if (w1 && g > Math.max(200, F * 0.9))
           noteEl.style.cssText = `left:${Math.round(w1.r + F * 0.16)}px;top:${Math.round(rowBox[1].top + F * 0.085)}px;bottom:auto;width:${Math.round(Math.min(g - F * 0.3, W * 0.17))}px`;
-        else if (hy - nav.offsetHeight > 150)
+        else if (hy - nav.offsetHeight > (stacked ? 80 : 150))
           noteEl.style.cssText = `left:${Math.round(W * 0.016)}px;top:${Math.round(nav.offsetHeight + 34)}px;bottom:auto;width:${Math.round(Math.max(230, W * 0.3))}px`;
         else noteEl.style.cssText = 'visibility:hidden';
       }
@@ -650,7 +654,7 @@ export function mountKron(el, options = {}) {
     kick();
   };
   const still = () => {
-    T = 3.3;
+    T = 5.73; // low in the gap of the third row, clear of the note
     pos.set = false;
     step(0, 0);
     push(0, true);

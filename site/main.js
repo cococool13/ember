@@ -1,5 +1,5 @@
 // @ts-check
-import { mountKron } from './kron.js?v=3';
+import { mountKron } from './kron.js?v=5';
 
 /**
  * @typedef {{ kelvin: number; dim: number; phase: string }} LightState
