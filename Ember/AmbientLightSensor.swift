@@ -3,37 +3,6 @@ import Darwin
 import Foundation
 import IOKit
 
-/// Broad ambient lighting bucket derived from the Mac's light sensor (lux).
-enum RoomLightCondition: String, Equatable, Sendable {
-    case dark
-    case dim
-    case indoor
-    case bright
-
-    var title: String {
-        switch self {
-        case .dark: return "Dark room"
-        case .dim: return "Dim room"
-        case .indoor: return "Indoor light"
-        case .bright: return "Bright room"
-        }
-    }
-
-    static func from(lux: Double) -> RoomLightCondition {
-        let level = lux.isFinite ? max(0, lux) : 0
-        if level < 15 {
-            return .dark
-        }
-        if level < 80 {
-            return .dim
-        }
-        if level < 350 {
-            return .indoor
-        }
-        return .bright
-    }
-}
-
 /// Blends the scheduled display target with ambient room brightness during
 /// evening and night phases so bright rooms stay legible and pitch-black
 /// rooms do not glare.
@@ -52,10 +21,9 @@ enum AmbientFusion {
     static func adjust(
         target: DisplayEngine.Target,
         phase: Phase,
-        lux: Double,
-        enabled: Bool
+        lux: Double
     ) -> DisplayEngine.Target {
-        guard enabled, phase == .evening || phase == .night, lux.isFinite else {
+        guard phase == .evening || phase == .night, lux.isFinite else {
             return target
         }
 
@@ -80,49 +48,35 @@ enum AmbientFusion {
     }
 }
 
-/// Reads the Mac's built-in ambient light sensor (event-driven Apple Silicon IOHID
-/// with full CIE XYZ + room CCT spectral channels, or Intel AppleLMUController fallback)
-/// and publishes smoothed lux, room CCT, CIE S 026 room m-EDI, and room condition.
+/// Reads the Mac's built-in ambient light sensor (event-driven Apple Silicon IOHID, or the Intel AppleLMUController fallback)
+/// and publishes smoothed lux.
 @MainActor
 final class AmbientLightSensor: ObservableObject {
     static let smoothingAlpha = 0.25
     static let pollInterval: TimeInterval = 10.0
 
     @Published private(set) var lux: Double?
-    @Published private(set) var spectralSample: AmbientSpectralSample?
-    @Published private(set) var condition: RoomLightCondition?
-    @Published private(set) var isAvailable = false
-    @Published private(set) var isEventDriven = false
 
     private var timer: Timer?
     private var reader: AmbientLightHardwareReader?
     private var smoothedLux: Double?
-    private var smoothedCCT: Double?
-
-    init() {}
 
     func start() {
         guard !AppModel.isRunningTests, timer == nil, reader == nil else { return }
 
         let hardware = AmbientLightHardwareReader()
         reader = hardware
-        if isAvailable != hardware.isAvailable {
-            isAvailable = hardware.isAvailable
-        }
-
         poll()
 
         // Prefer zero-polling event-driven IOHID callbacks on Apple Silicon (0 idle wakeups/min).
-        if hardware.startEventStream(onSample: { [weak self] sample in
+        if hardware.startEventStream(onLux: { [weak self] lux in
             Task { @MainActor [weak self] in
-                self?.ingestSpectralSample(sample)
+                self?.ingestSample(lux)
             }
         }) {
-            isEventDriven = true
             return
         }
 
-        isEventDriven = false
         let pollTimer = Timer(timeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.poll()
@@ -138,66 +92,23 @@ final class AmbientLightSensor: ObservableObject {
         timer = nil
         reader?.close()
         reader = nil
-        isEventDriven = false
     }
 
-    /// Updates smoothed `lux` and `condition` using exponential moving average.
+    /// Updates smoothed `lux` using an exponential moving average.
     /// Avoids publishing noisy sub-lux jitter so idle CPU stays near zero.
     func ingestSample(_ rawLux: Double) {
         guard rawLux.isFinite else { return }
-        ingestSpectralSample(AmbientSpectralSample.from(lux: rawLux))
-    }
-
-    func ingestSpectralSample(_ raw: AmbientSpectralSample) {
-        guard raw.lux.isFinite else { return }
-        let sampleLux = max(0, raw.lux)
-        let smoothed: Double
-        if let current = smoothedLux ?? lux {
-            smoothed = current + Self.smoothingAlpha * (sampleLux - current)
-        } else {
-            smoothed = sampleLux
-        }
+        let sample = max(0, rawLux)
+        let smoothed = (smoothedLux ?? lux).map { $0 + Self.smoothingAlpha * (sample - $0) } ?? sample
         smoothedLux = smoothed
-
-        var nextCCT: Double?
-        if let rawCCT = raw.cctKelvin, rawCCT.isFinite, rawCCT >= 1000, rawCCT <= 25000 {
-            if let currentCCT = smoothedCCT {
-                nextCCT = currentCCT + Self.smoothingAlpha * (rawCCT - currentCCT)
-            } else {
-                nextCCT = rawCCT
-            }
-            smoothedCCT = nextCCT
-        } else {
-            nextCCT = smoothedCCT
-        }
-
-        let nextSpectral = AmbientSpectralSample.from(
-            lux: smoothed,
-            cieXYZ: raw.cieXYZ,
-            cctKelvin: nextCCT
-        )
-        let nextCondition = RoomLightCondition.from(lux: smoothed)
-        let significantLux = lux.map { abs($0 - smoothed) >= 2.0 } ?? true
-        let significantCCT = (spectralSample?.cctKelvin != nil && nextCCT != nil)
-            ? abs((spectralSample?.cctKelvin ?? 0) - (nextCCT ?? 0)) >= 80.0
-            : (spectralSample?.cctKelvin == nil && nextCCT != nil)
-
-        if AppModel.isRunningTests || significantLux || significantCCT || condition != nextCondition {
+        if AppModel.isRunningTests || lux.map({ abs($0 - smoothed) >= 2 }) ?? true {
             lux = smoothed
-            spectralSample = nextSpectral
-            if condition != nextCondition {
-                condition = nextCondition
-            }
         }
     }
 
     private func poll() {
-        guard let reader else { return }
-        if let sample = reader.readSpectralSample() {
-            if !isAvailable {
-                isAvailable = true
-            }
-            ingestSpectralSample(sample)
+        if let lux = reader?.readLux() {
+            ingestSample(lux)
         }
     }
 }
@@ -213,13 +124,6 @@ private final class AmbientLightHardwareReader {
 
     private var backend: Backend
 
-    var isAvailable: Bool {
-        if case .unavailable = backend {
-            return false
-        }
-        return true
-    }
-
     init() {
         if let hid = AppleSiliconALS() {
             backend = .appleSilicon(hid)
@@ -230,21 +134,21 @@ private final class AmbientLightHardwareReader {
         }
     }
 
-    func readSpectralSample() -> AmbientSpectralSample? {
+    func readLux() -> Double? {
         switch backend {
         case let .appleSilicon(hid):
-            return hid.readSpectralSample()
+            return hid.readLux()
         case let .intel(lmu):
-            return lmu.readLux().map { AmbientSpectralSample.from(lux: $0) }
+            return lmu.readLux()
         case .unavailable:
             return nil
         }
     }
 
-    func startEventStream(onSample: @escaping @Sendable (AmbientSpectralSample) -> Void) -> Bool {
+    func startEventStream(onLux: @escaping @Sendable (Double) -> Void) -> Bool {
         switch backend {
         case let .appleSilicon(hid):
-            return hid.startEventStream(onSample: onSample)
+            return hid.startEventStream(onLux: onLux)
         case .intel, .unavailable:
             return false
         }
@@ -267,7 +171,7 @@ private final class AmbientLightHardwareReader {
     }
 }
 
-/// Reads ambient light lux, CIE 1931 XYZ chromaticity, and room CCT (Kelvin) on Apple Silicon Macs
+/// Reads ambient light lux on Apple Silicon Macs
 /// via private IOHIDEventSystemClient symbols, using zero-polling dispatch-queue event callbacks.
 private final class AppleSiliconALS {
     private typealias CreateClientFn = @convention(c) (CFAllocator?) -> Unmanaged<AnyObject>?
@@ -292,19 +196,15 @@ private final class AppleSiliconALS {
 
     private static let eventTypeAmbientLightSensor: Int64 = 12
     private static let fieldLux: UInt32 = (12 << 16) | 0
-    private static let fieldColorX: UInt32 = (12 << 16) | 7
-    private static let fieldColorY: UInt32 = (12 << 16) | 8
-    private static let fieldColorZ: UInt32 = (12 << 16) | 9
-    private static let fieldCCT: UInt32 = (12 << 16) | 10
 
     private final class CallbackBox {
         let getFloatValue: GetFloatValueFn
-        let onSample: @Sendable (AmbientSpectralSample) -> Void
+        let onLux: @Sendable (Double) -> Void
         var lastEmitUptime: TimeInterval = 0
 
-        init(getFloatValue: GetFloatValueFn, onSample: @escaping @Sendable (AmbientSpectralSample) -> Void) {
+        init(getFloatValue: GetFloatValueFn, onLux: @escaping @Sendable (Double) -> Void) {
             self.getFloatValue = getFloatValue
-            self.onSample = onSample
+            self.onLux = onLux
         }
     }
 
@@ -373,25 +273,25 @@ private final class AppleSiliconALS {
             .map { unsafeBitCast($0, to: RegisterCallbackFn.self) }
     }
 
-    func readSpectralSample() -> AmbientSpectralSample? {
+    func readLux() -> Double? {
         guard let client, let services = copyServices(client)?.takeRetainedValue() as? [AnyObject] else {
             return nil
         }
         for service in services {
             if let event = copyEvent(service, Self.eventTypeAmbientLightSensor, 0, 0)?.takeRetainedValue() {
-                if let sample = Self.extractSpectralSample(from: event, getFloat: getFloatValue) {
-                    return sample
+                if let lux = Self.lux(of: event, getFloat: getFloatValue) {
+                    return lux
                 }
             }
         }
         return nil
     }
 
-    func startEventStream(onSample: @escaping @Sendable (AmbientSpectralSample) -> Void) -> Bool {
+    func startEventStream(onLux: @escaping @Sendable (Double) -> Void) -> Bool {
         guard let client, let scheduleWithQueue, let registerCallback, !isScheduled else {
             return false
         }
-        let box = CallbackBox(getFloatValue: getFloatValue, onSample: onSample)
+        let box = CallbackBox(getFloatValue: getFloatValue, onLux: onLux)
         callbackBox = box
         let targetPtr = Unmanaged.passUnretained(box).toOpaque()
 
@@ -402,9 +302,9 @@ private final class AppleSiliconALS {
             // Coalesce bursty hardware ALS reports to at most 1 Hz.
             guard now - box.lastEmitUptime >= 1.0 else { return }
             let eventObj = Unmanaged<AnyObject>.fromOpaque(eventPtr).takeUnretainedValue()
-            if let sample = AppleSiliconALS.extractSpectralSample(from: eventObj, getFloat: box.getFloatValue) {
+            if let lux = AppleSiliconALS.lux(of: eventObj, getFloat: box.getFloatValue) {
                 box.lastEmitUptime = now
-                box.onSample(sample)
+                box.onLux(lux)
             }
         }
 
@@ -414,21 +314,9 @@ private final class AppleSiliconALS {
         return true
     }
 
-    private static func extractSpectralSample(
-        from event: AnyObject,
-        getFloat: GetFloatValueFn
-    ) -> AmbientSpectralSample? {
+    private static func lux(of event: AnyObject, getFloat: GetFloatValueFn) -> Double? {
         let lux = getFloat(event, fieldLux)
-        guard lux.isFinite, lux >= 0 else { return nil }
-        let x = getFloat(event, fieldColorX)
-        let y = getFloat(event, fieldColorY)
-        let z = getFloat(event, fieldColorZ)
-        let cct = getFloat(event, fieldCCT)
-        let xyz: ColorScience.Vector3? = (x.isFinite && y.isFinite && z.isFinite && y > 0.01)
-            ? ColorScience.Vector3(x: x, y: y, z: z)
-            : nil
-        let validCCT: Double? = (cct.isFinite && cct >= 1000 && cct <= 25000) ? cct : nil
-        return AmbientSpectralSample.from(lux: lux, cieXYZ: xyz, cctKelvin: validCCT)
+        return lux.isFinite && lux >= 0 ? lux : nil
     }
 
     func close() {

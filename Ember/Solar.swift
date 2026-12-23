@@ -1,9 +1,6 @@
 import Foundation
 
 enum Solar {
-    /// Glynn County, GA — used when location is off.
-    static let fallbackLatitude = 31.1499
-    static let fallbackLongitude = -81.4915
 
     struct Events: Equatable, Sendable {
         var sunrise: Date

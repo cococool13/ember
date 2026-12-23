@@ -80,7 +80,6 @@ final class LocationServiceTests: XCTestCase {
         XCTAssertEqual(manager.locationRequests, 1, "Denial must not start another request")
     }
 
-
     func testCachedLocationDoesNotInvalidateScreensOnReopen() {
         let suite = "EmberCachedLocationTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -107,6 +106,47 @@ final class LocationServiceTests: XCTestCase {
         XCTAssertGreaterThan(invalidations, 0, "Real permission changes must still reach the screens")
     }
 
+    func testEveryZoneOfThisMacHasAPlaceWithTheSunAboutWhereItsClockSays() throws {
+        for (name, latitude, longitude) in [
+            ("Europe/London", 51.5, -0.1), ("America/New_York", 40.7, -74.0), ("Asia/Tokyo", 35.7, 139.7), ("Australia/Sydney", -33.9, 151.2),
+            ("Asia/Calcutta", 22.5, 88.4),
+        ] {
+            let place = LocationService.place(of: try XCTUnwrap(TimeZone(identifier: name)))
+            XCTAssertEqual(place.latitude, latitude, accuracy: 0.1, name); XCTAssertEqual(place.longitude, longitude, accuracy: 0.1, name)
+        }
+        let gmt = LocationService.place(of: try XCTUnwrap(TimeZone(secondsFromGMT: 0)))
+        XCTAssertEqual(gmt.latitude, 0); XCTAssertEqual(gmt.longitude, 0)
+        let east = LocationService.place(of: try XCTUnwrap(TimeZone(secondsFromGMT: 5 * 3600)))
+        XCTAssertEqual(east.longitude, 75)
+
+        var placeless: [String] = []
+        for name in TimeZone.knownTimeZoneIdentifiers {
+            let zone = try XCTUnwrap(TimeZone(identifier: name)), place = LocationService.place(of: zone)
+            XCTAssertTrue((-90 ... 90).contains(place.latitude) && (-180 ... 180).contains(place.longitude), name)
+            if place.latitude == 0 { placeless.append(name) }
+        }
+        XCTAssertLessThan(placeless.count, 25, "\(placeless)")
+    }
+
+    func testThePlaceMovesWithTheTimeZoneUnlessThereIsAFix() async throws {
+        var zone = try XCTUnwrap(TimeZone(identifier: "Europe/London"))
+        func makeService(latitude: Double?) -> LocationService {
+            let suite = "EmberZones.\(UUID().uuidString)", defaults = UserDefaults(suiteName: suite)!
+            addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+            if let latitude {
+                defaults.set(latitude, forKey: "locationLatitude"); defaults.set(-70.0, forKey: "locationLongitude")
+            }
+            return LocationService(defaults: defaults, manager: SilentLocationManager(), timeZone: { zone })
+        }
+        let free = makeService(latitude: nil), fixed = makeService(latitude: 40)
+        XCTAssertEqual(free.latitude, 51.5, accuracy: 0.1); XCTAssertEqual(free.access, .unknown, "and nobody is asked")
+        zone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        NotificationCenter.default.post(name: .NSSystemTimeZoneDidChange, object: nil)
+        for _ in 0 ..< 100 where free.longitude < 100 { await Task.yield() }
+        XCTAssertEqual(free.longitude, 139.7, accuracy: 0.1)
+        XCTAssertEqual(fixed.latitude, 40)
+    }
+
     func testSignedAppIncludesLocationResourceAccess() throws {
         var code: SecStaticCode?
         XCTAssertEqual(SecStaticCodeCreateWithPath(Bundle.main.bundleURL as CFURL, [], &code), errSecSuccess)
@@ -126,7 +166,6 @@ final class LocationServiceTests: XCTestCase {
         return LocationService(defaults: defaults, manager: manager, requestTimeout: requestTimeout,
                                applicationIsActive: applicationIsActive)
     }
-
 }
 
 private final class SilentLocationManager: CLLocationManager {

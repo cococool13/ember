@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import SwiftUI
 
 @main
@@ -16,7 +15,6 @@ struct EmberApp: App {
             }
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { Updates.shared.check() }
-                Button("Open Ember") { delegate.openMain() }.keyboardShortcut("o")
             }
             CommandGroup(replacing: .appTermination) {
                 Button("Quit Ember") { delegate.quitEmber() }.keyboardShortcut("q")
@@ -27,20 +25,14 @@ struct EmberApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var model: AppModel?
-    @MainActor private var windows: EmberWindows?
+    @MainActor private var settings: SettingsWindow?
     @MainActor private var status: StatusItem?
     @MainActor private var setup: SetupController?
     @MainActor private var license: LicenseController?
-    /// Not run yet. AppKit hands over the URL that launched Ember before launching has finished, when there is no model to run it on.
+    /// Not run yet. AppKit hands over the URL that launched Ember before launching has finished, when nothing can take it.
     @MainActor private var waitingURLs: [URL] = []
-    /// At launch nobody knows yet whether there is a license, and for a moment everybody is locked out.
-    @MainActor private var isLicenseKnown = false
-    @MainActor private var licenseCheck: AnyCancellable?
     // Tests put their own here.
     @MainActor var makeModel: () -> AppModel = { AppModel() }
-    /// Whether the license check is over, license or not. Nil when there is no check.
-    @MainActor var isLicenseChecked: AnyPublisher<Bool, Never>?
-
     func applicationDidFinishLaunching(_: Notification) {
         if !AppModel.isRunningTests {
             guard Self.keepNewestCopy() else { return }
@@ -60,20 +52,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
         let status = StatusItem(model: model)
         self.status = status
-        let windows = EmberWindows(model: model)
-        self.windows = windows
-        model.showMainWindow = { [weak status, weak windows] in
+        let settings = SettingsWindow(model: model)
+        self.settings = settings
+        model.showPreferences = { [weak status, weak settings] in
             status?.closeImmediately()
-            windows?.showMain()
-        }
-        model.showPreferences = { [weak status, weak windows] in
-            status?.closeImmediately()
-            windows?.showPreferences()
+            settings?.show()
         }
         if !AppModel.isRunningTests {
             let license = LicenseController(model: model)
             self.license = license
-            isLicenseChecked = license.licensing.$state.map { $0 != .unknown }.eraseToAnyPublisher()
             license.start()
         }
         model.showSetup = { [weak self, weak model, weak status] in
@@ -92,16 +79,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         model.startSetupIfNeeded()
         #if DEBUG
-            // `-UITesting`: the launch smoke opens the main window so it has something on screen to find;
+            // `-UITesting`: the launch smoke opens Settings so it has something on screen to find;
             // the menu-bar item is out of reach when the menu bar is hidden.
             if ProcessInfo.processInfo.arguments.contains("-UITesting") {
                 NSApp.setActivationPolicy(.regular)
-                windows.showMain()
+                settings.show()
             }
         #endif
         // Off the launch path: Sparkle only schedules its first check here.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Updates.shared.start() }
-        waitForLicense()
         runWaitingURLs()
         #if DEBUG
             if benchmarkStartup {
@@ -117,10 +103,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         #endif
-    }
-
-    @MainActor func openMain() {
-        model?.showMainWindow?()
     }
 
     @MainActor func openPreferences() {
@@ -156,46 +138,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if model?.licenseLocked == true {
             license?.show()
         } else {
-            windows?.showMain()
+            settings?.show()
         }
         return false
     }
 
-    /// `ember://activate?key=…` from the purchase email, or local CLI commands (`ember://pause`, `ember://darkroom`, …).
+    /// `ember://activate?key=…` from the purchase email.
     @MainActor func application(_: NSApplication, open urls: [URL]) {
         waitingURLs += urls
         runWaitingURLs()
     }
 
-    /// Runs what has come in, in order, as far as it can be run yet.
     @MainActor private func runWaitingURLs() {
-        guard let model else { return }
-        while let url = waitingURLs.first {
-            let command = CommandBridge.parse(url: url)
-            if command == .nightNow || command == .breath, model.licenseLocked, !isLicenseKnown {
-                // Both do nothing without a license. The rest waits too, or `ember night` would come after the `ember resume` that
-                // was meant to end it.
-                return
-            }
-            waitingURLs.removeFirst()
-            if let command {
-                model.handleCommand(command)
-            } else {
-                license?.handle(url)
-            }
-        }
-    }
-
-    @MainActor private func waitForLicense() {
-        guard let isLicenseChecked else {
-            isLicenseKnown = true
-            return
-        }
-        // The next turn of the run loop: it says so before the model is unlocked.
-        licenseCheck = isLicenseChecked.first { $0 }.receive(on: RunLoop.main).sink { [weak self] _ in
-            self?.isLicenseKnown = true
-            self?.runWaitingURLs()
-        }
+        guard let license else { return }
+        let urls = waitingURLs
+        waitingURLs = []
+        urls.forEach { license.handle($0) }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool {
@@ -204,11 +162,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_: Notification) {
         // A copy rejected before model startup never owned the display tint.
-        guard let model else { return }
-        if !AppModel.isRunningTests {
-            DisplayEngine.restore()
-            DisplayEngine.flush()
-        }
-        model.closeLedger()
+        guard model != nil, !AppModel.isRunningTests else { return }
+        DisplayEngine.restore()
+        DisplayEngine.flush()
     }
 }

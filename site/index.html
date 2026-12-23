@@ -12,7 +12,7 @@
     <meta property="og:description" content="A Mac menu bar app that warms and dims your display after sunset and restores true color by day. $9 once for macOS 14 or later.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://ember.cohencool.workers.dev/">
-    <meta property="og:image" content="https://ember.cohencool.workers.dev/assets/og.png">
+    <meta property="og:image" content="https://ember.cohencool.workers.dev/assets/og.png?v=2">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
     <meta property="og:image:alt" content="YOUR MAC WARMS & DIMS AFTER SUNSET, in giant ash capitals on a dark ground, with Ember's chrome lens and ember crescent over the type.">
@@ -24,10 +24,10 @@
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="Ember for Mac: warm and dim your screen after sunset">
     <meta name="twitter:description" content="A Mac menu bar app that warms and dims your display after sunset and restores true color by day. $9 once for macOS 14 or later.">
-    <meta name="twitter:image" content="https://ember.cohencool.workers.dev/assets/og.png">
-    <link rel="icon" href="favicon.png" type="image/png" sizes="32x32">
-    <link rel="apple-touch-icon" href="apple-touch-icon.png">
-    <link rel="stylesheet" href="styles.css?v=15">
+    <meta name="twitter:image" content="https://ember.cohencool.workers.dev/assets/og.png?v=2">
+    <link rel="icon" href="favicon.png?v=2" type="image/png" sizes="64x64">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png?v=2">
+    <link rel="stylesheet" href="styles.css?v=20">
     <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -69,7 +69,7 @@
           <h2 id="curve-title">See your screen at any hour</h2>
           <p class="lede">Your display shows true color by day, then drops to about 2700 K over 40 minutes at sunset or three hours before bedtime. Night warms and dims further from there.</p>
         </div>
-        <p class="clock" id="clock" aria-hidden="true" data-fit="12:55 PM">2:30 PM</p>
+        <p class="clock" id="clock" aria-hidden="true" data-fit="12:55 AM">2:30 PM</p>
         <div class="wrap">
           <div class="band">
             <div class="band-fill" id="band-fill"></div>
@@ -94,15 +94,15 @@
         <ol class="night-rows">
           <li class="night" data-k="2200" data-dim="0.68">
             <span class="night-word">Gentle</span>
-            <span class="night-chip"><b>2200 K · 68%</b>Light warmth if you still want more brightness.</span>
+            <span class="night-note"><b>2200 K · 68%</b>Light warmth if you still want more brightness.</span>
           </li>
           <li class="night" data-k="1800" data-dim="0.55">
             <span class="night-word">Standard</span>
-            <span class="night-chip"><b>About 1800 K · 55%</b>The default setting.</span>
+            <span class="night-note"><b>About 1800 K · 55%</b>The default setting.</span>
           </li>
           <li class="night" data-k="1600" data-dim="0.45">
             <span class="night-word">Deep</span>
-            <span class="night-chip"><b>1600 K · 45%</b>Warmest and dimmest.</span>
+            <span class="night-note"><b>1600 K · 45%</b>Warmest and dimmest.</span>
           </li>
         </ol>
       </section>
@@ -110,7 +110,7 @@
       <section class="way" aria-labelledby="way-title">
         <div class="wrap way-grid">
           <figure class="way-shot">
-            <img src="assets/panel.png?v=2" width="680" height="730" loading="lazy" alt="Ember's menu bar panel: a 24-hour dial with the current time, phase and kelvin in the center, night strength as three moons, and Pause for 1 hour or Until morning.">
+            <img src="assets/panel.png?v=4" width="680" height="730" loading="lazy" alt="Ember's menu bar panel: a 24-hour dial with the current time, phase and kelvin in the center, night strength as three moons, and Pause for 1 hour or Until morning.">
             <figcaption>The real panel, in your menu bar.</figcaption>
           </figure>
           <div class="way-copy">
@@ -120,7 +120,7 @@
               <div><dt>True color apps</dt><dd>Photos, Preview, Figma, Photoshop, and any app you pick show true color while in front.</dd></div>
               <div><dt>f.lux and Night Shift</dt><dd>While Ember runs, it quits f.lux and turns Night Shift off.</dd></div>
               <div><dt>The dial</dt><dd>Drag the 24-hour dial in the menu bar to preview any time, then let go to return to now.</dd></div>
-              <div><dt>Location</dt><dd>Sunrise and sunset follow your location, and that location stays on your Mac.</dd></div>
+              <div><dt>Location</dt><dd>Sunrise and sunset follow your time zone. Share your location to make them exact. It stays on your Mac.</dd></div>
             </dl>
           </div>
         </div>
@@ -134,15 +134,16 @@
             <a class="button primary" href="https://licensing.cohencool.workers.dev/buy/ember" rel="noopener">Buy Ember for $9</a>
             <a class="button secondary download-link" id="download" href="/downloads/Ember.dmg" download="Ember.dmg" aria-controls="download-help">Download for Mac</a>
           </div>
-          <p class="facts" id="download-note" aria-live="polite">Version 0.9.0 · macOS 14 or later · Apple silicon and Intel · Signed and notarized DMG</p>
+          <p class="facts" id="download-note" aria-live="polite">Version 0.10.0 · macOS 14 or later · Apple silicon and Intel · Signed and notarized DMG</p>
           <p class="facts">Ember changes display color. It does not promise better sleep.</p>
+          <img class="get-icon" src="/assets/icon.png?v=2" width="512" height="512" loading="lazy" alt="">
         </div>
         <section class="download-help wrap" id="download-help" aria-labelledby="download-help-title" tabindex="-1" hidden>
           <h3 id="download-help-title">Install Ember</h3>
           <ol class="install-steps">
             <li><h4>Open the download</h4><p>Find Ember.dmg in Downloads.</p></li>
             <li><h4>Drag to Applications</h4><p>Drag Ember onto the Applications folder beside it.</p></li>
-            <li><h4>Open Ember</h4><p>Open Ember from Applications and choose Use recommended.</p></li>
+            <li><h4>Open Ember</h4><p>Open Ember from Applications and choose Start Ember.</p></li>
           </ol>
           <p class="facts"><a class="download-link" href="/downloads/Ember.dmg" download="Ember.dmg">Download again</a> · <a href="mailto:cohenbcoolidge@gmail.com">Installation help</a></p>
         </section>
@@ -169,6 +170,6 @@
     </footer>
     <script src="curve.js?v=1" defer></script>
     <script src="site.js?v=9" defer></script>
-    <script type="module" src="main.js?v=1"></script>
+    <script type="module" src="main.js?v=5"></script>
   </body>
 </html>

@@ -2,43 +2,6 @@ import AppKit
 import CoreLocation
 import Foundation
 
-/// What the panel can honestly say about sunrise and sunset.
-enum SunLine: Equatable {
-    /// Location has not been allowed yet.
-    case offer
-    /// Allowed, and a fix has not arrived.
-    case locating
-    /// Times for the saved place.
-    case place(String)
-    /// Location is off. Times are for the Mac's time zone, at the latitude of Brunswick, GA.
-    case fallback(String)
-
-    var caption: String {
-        switch self {
-        case .offer: return "Sunrise and sunset"
-        case .locating: return "Finding sun times"
-        case let .place(times): return times
-        case let .fallback(times): return "\(times) · Brunswick, GA"
-        }
-    }
-
-    static func resolve(access: LocationAccess, times: String?) -> SunLine {
-        switch access {
-        case .unknown, .asking:
-            return .offer
-        case .locating:
-            return .locating
-        case .denied, .unavailable:
-            return .fallback(times ?? "No sun times today")
-        case .allowed:
-            if let times {
-                return .place(times)
-            }
-            return .locating
-        }
-    }
-}
-
 enum LocationAccess: Equatable {
     case unknown
     case asking
@@ -48,13 +11,12 @@ enum LocationAccess: Equatable {
     case unavailable
 }
 
-/// One saved place for sunrise and sunset. A menu-bar app asks while its panel
+/// One saved place for sunrise and sunset. Without a fix, the city this Mac's time zone is named after: the sun is then off by
+/// the hour or so a time zone is wide, and nobody has to be asked. A menu-bar app asks while a window
 /// is visible, then keeps the coordinate instead of leaving location running.
 @MainActor
 final class LocationService: NSObject, CLLocationManagerDelegate, ObservableObject {
-    @Published private(set) var latitude: Double = Solar.fallbackLatitude
-    /// Without a fix, the meridian this Mac's clock is set by. The sun is then off by the hour or so a time zone is wide, and not by
-    /// the hours between here and one fixed place.
+    @Published private(set) var latitude: Double
     @Published private(set) var longitude: Double
     @Published private(set) var access: LocationAccess = .unknown
 
@@ -88,7 +50,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate, ObservableObje
         self.requestTimeout = requestTimeout
         self.applicationIsActive = applicationIsActive
         self.timeZone = timeZone
-        longitude = Self.meridian(of: timeZone())
+        (latitude, longitude) = Self.place(of: timeZone())
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyKilometer
@@ -125,15 +87,51 @@ final class LocationService: NSObject, CLLocationManagerDelegate, ObservableObje
         NSWorkspace.shared.open(url)
     }
 
-    /// Degrees east where the sun is highest at 12:00 standard time. Daylight saving moves the clock, not the sun.
-    static func meridian(of timeZone: TimeZone, at date: Date = Date()) -> Double {
-        Double(timeZone.secondsFromGMT(for: date) - Int(timeZone.daylightSavingTimeOffset(for: date))) / 240
+    /// The coordinates macOS lists for the zone. One that isn't a place, such as GMT, gets the equator and the meridian its clock is
+    /// set by: 12-hour days, at the right time.
+    static func place(of timeZone: TimeZone, at date: Date = Date()) -> (latitude: Double, longitude: Double) {
+        let name = renamedZones[timeZone.identifier] ?? timeZone.identifier
+        let table = (try? String(contentsOfFile: "/usr/share/zoneinfo/zone.tab", encoding: .utf8)) ?? ""
+        for line in table.split(separator: "\n") where !line.hasPrefix("#") {
+            let columns = line.split(separator: "\t")
+            if columns.count > 2, columns[2] == name, let place = coordinates(String(columns[1])) {
+                return place
+            }
+        }
+        // Daylight saving moves the clock, not the sun.
+        let offset = timeZone.secondsFromGMT(for: date) - Int(timeZone.daylightSavingTimeOffset(for: date))
+        // Past the date line UTC+13 is 165° west.
+        return (0, remainder(Double(offset) / 240, 360))
+    }
+
+    /// macOS still uses the old names. The table only has the new ones.
+    private static let renamedZones = [
+        "Asia/Calcutta": "Asia/Kolkata",
+        "Asia/Katmandu": "Asia/Kathmandu",
+        "Asia/Rangoon": "Asia/Yangon",
+        "Asia/Saigon": "Asia/Ho_Chi_Minh",
+        "Europe/Kiev": "Europe/Kyiv",
+        "Pacific/Enderbury": "Pacific/Kanton",
+    ]
+
+    /// ISO 6709: `+5230+01322` or `+404251-0740023`, in degrees, minutes and maybe seconds.
+    private static func coordinates(_ text: String) -> (latitude: Double, longitude: Double)? {
+        guard let split = text.dropFirst().firstIndex(where: { $0 == "+" || $0 == "-" }) else { return nil }
+        func degrees(_ part: Substring, digits: Int) -> Double? {
+            let number = part.dropFirst()
+            guard let whole = Double(number.prefix(digits)), let minutes = Double(number.dropFirst(digits).prefix(2)) else { return nil }
+            let seconds = Double(number.dropFirst(digits + 2)) ?? 0
+            return (part.hasPrefix("-") ? -1 : 1) * (whole + minutes / 60 + seconds / 3600)
+        }
+        guard let latitude = degrees(text[..<split], digits: 2), let longitude = degrees(text[split...], digits: 3) else { return nil }
+        return (latitude, longitude)
     }
 
     private func timeZoneChanged() {
-        let meridian = Self.meridian(of: timeZone())
-        if !hasFix, longitude != meridian {
-            longitude = meridian
+        guard !hasFix else { return }
+        let place = Self.place(of: timeZone())
+        if (latitude, longitude) != place {
+            (latitude, longitude) = place
         }
     }
 
@@ -318,8 +316,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate, ObservableObje
         finishRequest()
         hasFix = false
         fixAt = .distantPast
-        latitude = Solar.fallbackLatitude
-        longitude = Self.meridian(of: timeZone())
+        (latitude, longitude) = Self.place(of: timeZone())
         access = .denied
         defaults.removeObject(forKey: Keys.latitude)
         defaults.removeObject(forKey: Keys.longitude)

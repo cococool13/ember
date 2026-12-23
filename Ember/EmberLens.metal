@@ -47,7 +47,8 @@ static float3 env(float3 r) {
 
 // The crescent: ember deepening toward the tips, daylight on the limb.
 static float4 crescent(float3 po, float3 no) {
-    if (po.z <= 0.0 || no.z < 0.2) return float4(0);
+    if (abs(no.z) < 0.2) return float4(0);
+    if (po.z < 0.0) po.x = -po.x; // the back face carries the same mark, as on the site
     float c = cos(TILT), s = sin(TILT);
     float u = po.x * c - po.y * s;
     float v = po.x * s + po.y * c;
@@ -56,9 +57,46 @@ static float4 crescent(float3 po, float3 no) {
     float cover = smoothstep(0.0, 0.025, edge) * (1.0 - smoothstep(0.9, 0.93, r));
     if (cover <= 0.0) return float4(0);
     float d = length(float2(u, v) - float2(0.92, 0.0)) / 1.6;
-    float3 hot = float3(1.0, 0.886, 0.737), ember = float3(0.8, 0.392, 0.216), deep = float3(0.478, 0.165, 0.07);
+    float3 hot = float3(1.0, 0.74, 0.46), ember = float3(0.86, 0.41, 0.2), deep = float3(0.478, 0.165, 0.07);
     float3 col = d < 0.55 ? mix(hot, ember, d / 0.55) : mix(ember, deep, (d - 0.55) / 0.45);
     return float4(col, cover);
+}
+
+// One ray at the lens: premultiplied colour, and how face-on the hit is (0 at the silhouette).
+static float4 form(float2 q, float rr, float3x3 m, thread float &face) {
+    face = 1.0;
+    if (dot(q, q) >= 1.21) return float4(0);
+    float3 ro = float3(0, 0, 5), rd = normalize(float3(q, -5));
+    float b = dot(ro, rd), h = b * b - (25.0 - 1.21);
+    if (h <= 0.0) return float4(0);
+    h = sqrt(h);
+    float t = -b - h, t1 = -b + h, md = 1e3, mt = t;
+    bool hit = false;
+    for (int i = 0; i < 96; i++) {
+        float d = mapW(ro + rd * t, m);
+        if (d < md) { md = d; mt = t; }
+        if (d < 0.0012) { hit = true; break; }
+        t += max(d, 0.0024);
+        if (t > t1) break;
+    }
+    float cov = hit ? 1.0 : 1.0 - smoothstep(0.0, 1.7 / rr, md);
+    if (cov <= 0.0) return float4(0);
+    if (!hit) t = mt;
+    float3 p = ro + rd * t;
+    float3 n = normalW(p, m), r = reflect(rd, n);
+    face = hit ? max(dot(n, -rd), 0.0) : 0.0;
+    float3 col = env(r);
+    // Smoked chrome, as on the site: the mark is a dark disc, so the studio lands as a warm sheen, never a white hole.
+    float lum = max(col.r, max(col.g, col.b));
+    col = min(col, float3(1.0)) * float3(0.17, 0.148, 0.13) + float3(1.0, 0.86, 0.72) * 0.45 * (1.0 - exp(-0.1 * pow(lum, 4.0)));
+    // The silhouette sinks into shadow.
+    col *= smoothstep(0.0, 0.3, face) * 0.8 + 0.2;
+    float4 cr = crescent(m * p, m * n);
+    if (cr.a > 0.0) {
+        float lit = 0.8 + 0.2 * max(dot(n, normalize(float3(-0.3, 0.5, 0.8))), 0.0);
+        col = mix(col, cr.rgb * lit + col * 0.22, cr.a);
+    }
+    return float4(col, 1.0) * cov;
 }
 
 [[ stitchable ]] half4 emberLens(float2 position, half4 color, float2 center, float radius,
@@ -69,40 +107,13 @@ static float4 crescent(float3 po, float3 no) {
     float rr = r0 * (1.0 + 0.1 * (height - 1.0));
     float2 q = (position - center) / rr;
     q.y = -q.y;
-    float4 obj = float4(0);
-    if (dot(q, q) < 1.21) {
-        float3 ro = float3(0, 0, 5), rd = normalize(float3(q, -5));
-        float b = dot(ro, rd), h = b * b - (25.0 - 1.21);
-        if (h > 0.0) {
-            h = sqrt(h);
-            float t = -b - h, t1 = -b + h, md = 1e3, mt = t;
-            bool hit = false;
-            for (int i = 0; i < 96; i++) {
-                float d = mapW(ro + rd * t, m);
-                if (d < md) { md = d; mt = t; }
-                if (d < 0.0012) { hit = true; break; }
-                t += max(d, 0.0024);
-                if (t > t1) break;
-            }
-            float cov = hit ? 1.0 : 1.0 - smoothstep(0.0, 1.7 / rr, md);
-            if (cov > 0.0) {
-                if (!hit) t = mt;
-                float3 p = ro + rd * t;
-                float3 n = normalW(p, m), r = reflect(rd, n);
-                float3 col = env(r);
-                col = mix(col, float3(1.0), 0.07 * pow(1.0 - max(dot(n, -rd), 0.0), 4.0));
-                col *= float3(0.985, 0.972, 0.955);
-                // Smoked chrome, as on the site: the mark is a dark disc, so the body keeps only its hottest highlights.
-                col = col * float3(0.30, 0.27, 0.25) + pow(col, float3(4.0)) * 0.7;
-                float4 cr = crescent(m * p, m * n);
-                if (cr.a > 0.0) {
-                    float lit = 0.55 + 0.45 * max(dot(n, normalize(float3(-0.3, 0.5, 0.8))), 0.0);
-                    float3 enamel = cr.rgb * lit + col * 0.16 + cr.rgb * 0.12;
-                    col = mix(col, enamel, cr.a);
-                }
-                obj = float4(col, 1.0) * cov;
-            }
-        }
+    float face, f2;
+    float4 obj = form(q, rr, m, face);
+    // The silhouette and the rim take four more rays; the faces need one.
+    if (face < 0.45) {
+        float e = 0.375 / rr, g = 0.125 / rr;
+        obj = 0.25 * (form(q + float2(g, e), rr, m, f2) + form(q + float2(-e, g), rr, m, f2) +
+                      form(q + float2(e, -g), rr, m, f2) + form(q + float2(-g, -e), rr, m, f2));
     }
     // Shadow: tight and dark when low, wide, soft and further down-right when it lifts.
     float lift = clamp((height - 0.8) / 1.7, 0.0, 1.0);

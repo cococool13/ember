@@ -33,9 +33,6 @@ targets:
     platform: macOS
     sources:
       - Ember
-      # "Install CLI…" links to this copy inside the app.
-      - path: scripts/ember-cli
-        buildPhase: resources
     dependencies:
       - package: LicenseKit
       - package: PostHog
@@ -63,8 +60,8 @@ targets:
         CODE_SIGN_STYLE: Automatic
         ENABLE_HARDENED_RUNTIME: YES
         COMBINE_HIDPI_IMAGES: YES
-        MARKETING_VERSION: 0.9.0
-        CURRENT_PROJECT_VERSION: 12
+        MARKETING_VERSION: 0.10.0
+        CURRENT_PROJECT_VERSION: 13
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # PostHog analytics and error tracking (docs/analytics.md). The project token (phc_...) is public
         # by design; paste it here. While it is REPLACE_ME, Analytics.start() does nothing. The personal API key for dSYM

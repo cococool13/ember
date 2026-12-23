@@ -1,5 +1,5 @@
 // @ts-check
-import { mountKron } from './kron.js';
+import { mountKron } from './kron.js?v=5';
 
 /**
  * @typedef {{ kelvin: number; dim: number; phase: string }} LightState
@@ -25,18 +25,22 @@ const fitters = Array.from(document.querySelectorAll('[data-fit]')).map(
 const fitOne = (/** @type {HTMLElement} */ el) => {
   const box = el.parentElement;
   if (!box) return;
-  const cs = getComputedStyle(el);
-  const pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
-  const avail = box.clientWidth - pad;
   // Fit to a fixed sample (the widest clock label), so the size never jumps while scrubbing.
   const text = el.textContent;
   if (el.dataset.fit) el.textContent = el.dataset.fit;
-  el.style.fontSize = '100px';
   el.style.width = 'max-content';
-  const w = el.getBoundingClientRect().width - pad || 1;
+  let size = 100;
+  // The side padding is partly in em, so it moves with the size: measure, scale, measure again.
+  for (let i = 0; i < 3; i++) {
+    el.style.fontSize = `${size}px`;
+    const cs = getComputedStyle(el);
+    const pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+    const w = el.getBoundingClientRect().width - pad || 1;
+    size *= (box.clientWidth - pad) / w;
+  }
   el.style.width = '';
   el.textContent = text;
-  el.style.fontSize = `${Math.max(32, Math.floor((avail * 100) / w))}px`;
+  el.style.fontSize = `${Math.max(32, Math.floor(size))}px`;
 };
 const fitAll = () => fitters.forEach(fitOne);
 fitAll();
@@ -54,7 +58,7 @@ const readout = document.getElementById('readout');
 const fill = document.getElementById('band-fill');
 const headEl = document.getElementById('band-head');
 if (curve && input && clock && readout && fill && headEl) {
-  // Brunswick, GA (the app's no-location fallback) on a late-November day; wake 7:00, bed 11:00 PM.
+  // Brunswick, GA on a late-November day; wake 7:00, bed 11:00 PM.
   const plan = curve.plan({ wake: 420, bed: 1380, sunrise: 421, sunset: 1048 });
   /** The colour the display shows for white at this minute: gains × dim, the gamma write. */
   const white = (/** @type {number} */ m) => {
@@ -85,18 +89,15 @@ if (curve && input && clock && readout && fill && headEl) {
   input.addEventListener('input', () => show(Number(input.value)));
 }
 
-/* ---- the three nights: each chip is that night's real screen white ---- */
-const c = curve;
-if (c) {
+/* ---- the three nights: each row is lit by that night's real screen white ---- */
+if (curve) {
   document.querySelectorAll('.night').forEach((n) => {
     const row = /** @type {HTMLElement} */ (n);
-    const chip = /** @type {HTMLElement | null} */ (
-      row.querySelector('.night-chip')
-    );
-    if (!chip) return;
-    chip.style.setProperty(
+    row.style.setProperty(
       '--chip',
-      c.css(c.gains(Number(row.dataset.k), Number(row.dataset.dim))),
+      curve.css(
+        curve.gains(Number(row.dataset.k), Number(row.dataset.dim)),
+      ),
     );
   });
 }

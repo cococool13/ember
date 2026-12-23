@@ -187,6 +187,8 @@ struct LensPoster: View {
                     .float3(rotation[1].x, rotation[1].y, rotation[1].z),
                     .float3(rotation[2].x, rotation[2].y, rotation[2].z)
                 ))
+                // Room for the shadow to fall past the type instead of stopping at the poster's edge.
+                .padding(.bottom, -80)
                 .allowsHitTesting(false)
         }
         .frame(width: size.width, height: size.height)

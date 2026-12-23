@@ -43,10 +43,6 @@ struct PreferencesView: View {
             Text(error).font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        Text("While on, Ember turns off Night Shift and quits f.lux so one app controls your light.")
-            .font(.caption).foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        Button("Set up again…") { model.showSetup?() }
     }
 
     private func appOrder(_ first: String, _ second: String) -> Bool {
@@ -65,15 +61,15 @@ struct PreferencesView: View {
             Spacer(minLength: 0)
             LocationButton()
         }
-        .padding(.vertical, 14)
+        .padding(.vertical, 4)
     }
 
     private var locationCaption: String {
         switch model.location.access {
-        case .unknown, .asking: return "Use your location for local sun times."
+        case .unknown, .asking: return "Using your time zone. Your location is more exact."
         case .locating: return "Finding your local sun times…"
-        case .denied: return "Using Brunswick, GA."
-        case .unavailable: return "Location unavailable. Using Brunswick, GA."
+        case .denied: return "Using your time zone."
+        case .unavailable: return "Location unavailable. Using your time zone."
         case .allowed:
             guard let solar = model.solar else { return "No sunrise or sunset today." }
             return "\(solar.sunrise.formatted(date: .omitted, time: .shortened)) – \(solar.sunset.formatted(date: .omitted, time: .shortened))"

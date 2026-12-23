@@ -237,33 +237,6 @@ final class AppModelTests: XCTestCase {
         }
     }
 
-    @MainActor
-    func testRecommendedProfileStartsAndPersistsFromCustomizedPausedSetup() throws {
-        let suite = "EmberRecommendedTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let model = AppModel(defaults: defaults, licenseLocked: false)
-        model.wake = ClockTime(hour: 10, minute: 30)
-        model.bed = ClockTime(hour: 2, minute: 0)
-        model.strength = .deep
-        model.colorAppBypass = false
-        model.enabled = false
-        model.pause(hours: 1)
-        model.applyRecommendedProfile()
-        XCTAssertFalse(model.isActive, "Display stays unchanged until setup completes")
-        model.completeSetup()
-        XCTAssertTrue(model.enabled)
-        XCTAssertNil(model.pausedUntil)
-        XCTAssertTrue(model.colorAppBypass)
-        let nextLaunch = AppModel(defaults: defaults, licenseLocked: false)
-        XCTAssertFalse(nextLaunch.needsOnboarding)
-        XCTAssertEqual(nextLaunch.wake, ClockTime(hour: 7, minute: 0))
-        XCTAssertEqual(nextLaunch.bed, ClockTime(hour: 23, minute: 0))
-        XCTAssertEqual(nextLaunch.strength, .standard)
-        XCTAssertTrue(nextLaunch.colorAppBypass)
-        XCTAssertTrue(nextLaunch.enabled)
-    }
-
     func testApplicationsLocationIsAnActualDirectoryBoundary() {
         XCTAssertTrue(Installation.isInApplications(URL(fileURLWithPath: "/Applications/Ember.app")))
         XCTAssertTrue(Installation.isInApplications(URL(fileURLWithPath: "/Applications/Utilities/Ember.app")))

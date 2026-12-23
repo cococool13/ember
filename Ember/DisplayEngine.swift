@@ -39,12 +39,11 @@ enum DisplayEngine {
         }
     }
 
-    /// Context-aware transition cadence: snappy for Peek & Thermostat glare clamps,
+    /// Context-aware transition cadence: snappy for Peek,
     /// luxurious for scheduled/mode switches, brisk for quit.
     enum TransitionStyle: Sendable {
         case standard    // 1.8s: schedule, pause/resume, enable/disable
         case modeSwitch  // 0.75s: Darkroom, Night Now, Camera-safe, Cinema, Color app bypass
-        case thermostat  // 0.45s: Closed-loop m-EDI glare clamp / dark-IDE relief
         case peek        // 0.26s: Hold-to-peek true color
         case quit        // 0.60s: App termination
 
@@ -52,7 +51,6 @@ enum DisplayEngine {
             switch self {
             case .standard: return 1.8
             case .modeSwitch: return 0.75
-            case .thermostat: return 0.45
             case .peek: return 0.26
             case .quit: return 0.6
             }
@@ -71,93 +69,11 @@ enum DisplayEngine {
             && abs(blue - 1) < slack
     }
 
-    enum WritePath: String, Equatable, Sendable {
-        case none
-        case formulaFastPath
-        case gammaTable
-    }
-
-    struct RenderOptions: Equatable, Sendable {
-        var darkroom = false
-        var useBradford = true
-        var useHardwareDimming = true
-        var perDisplayTargets: [CGDirectDisplayID: Target] = [:]
-        var displayPrimaries: [CGDirectDisplayID: DisplayPrimaries] = [:]
-    }
-
-    static func configure(_ options: RenderOptions) {
+    /// The gamut of each display, for the frames after this.
+    static func setPrimaries(_ primaries: [CGDirectDisplayID: DisplayPrimaries]) {
         lock.lock()
-        renderOptions = options
+        displayPrimaries = primaries
         lock.unlock()
-    }
-
-    /// Current Candle Breath software-dim multiplier in `[0.0, 1.0]` (`1.0` = inactive).
-    static var currentBreathMultiplier: Double {
-        lock.lock()
-        let value = breathMultiplier
-        lock.unlock()
-        return value
-    }
-
-    /// Mirrors `AppModel.isRunningTests` without crossing `@MainActor` isolation.
-    private static let isRunningTests: Bool = {
-        let env = ProcessInfo.processInfo.environment
-        if env["XCTestConfigurationFilePath"] != nil
-            || env["XCTestSessionIdentifier"] != nil
-            || env["XCTestBundlePath"] != nil
-        {
-            return true
-        }
-        #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-UITesting") {
-                return true
-            }
-        #endif
-        return ProcessInfo.processInfo.arguments.contains { $0.contains("xctest") }
-    }()
-
-    /// Sets the lock-guarded Candle Breath software-dim multiplier (`0.0...1.0`).
-    /// Applied strictly AFTER the hardware dimming split so physical backlights stay
-    /// untouched during bedtime breath modulation. Outside tests, schedules a coalesced
-    /// LUT refresh so standalone breath updates (including daytime "Preview breath") take
-    /// effect immediately.
-    static func setBreath(_ multiplier: Double) {
-        let clamped = multiplier.isFinite ? min(1.0, max(0.0, multiplier)) : 1.0
-        lock.lock()
-        let changed = abs(breathMultiplier - clamped) >= 0.0005
-        breathMultiplier = clamped
-        guard changed, !Self.isRunningTests else {
-            lock.unlock()
-            return
-        }
-        pending.repeatsFrame = true
-        let start = !pending.draining
-        pending.draining = true
-        lock.unlock()
-        if start {
-            queue.async {
-                DisplayEngine.drain()
-            }
-        }
-    }
-
-    /// What to scale a display's gamma table by. See `ColorScience.lutGains`.
-    static func lutAdjustedGains(
-        kelvin: Double,
-        dim: Double,
-        darkroom: Bool,
-        darkroomMix: Double = 0.0,
-        primaries: DisplayPrimaries,
-        useBradford: Bool
-    ) -> RGBGains {
-        ColorScience.lutGains(
-            kelvin: kelvin,
-            dim: dim,
-            darkroom: darkroom,
-            darkroomMix: darkroomMix,
-            primaries: primaries,
-            useBradford: useBradford
-        )
     }
 
     /// Show `target` (and optional per-display interpolated targets) on every display.
@@ -184,7 +100,6 @@ enum DisplayEngine {
     /// coalescing: it runs before any target requested after it.
     static func restore() {
         lock.lock()
-        breathMultiplier = 1.0
         pending.restore = true
         pending.target = nil
         pending.perDisplayTargets = nil
@@ -207,7 +122,7 @@ enum DisplayEngine {
     private struct Pending {
         var restore = false
         var invalidateCache = false
-        /// The last frame goes out once more, with the breath and the backlights as they are now.
+        /// The last frame goes out once more, with the backlights as they are now.
         var repeatsFrame = false
         var target: Target?
         var perDisplayTargets: [CGDirectDisplayID: Target]?
@@ -218,15 +133,7 @@ enum DisplayEngine {
     private static let lock = NSLock()
     /// Guarded by `lock`.
     private static var pending = Pending()
-    private static var renderOptions = RenderOptions()
-    private static var breathMultiplier: Double = 1.0
-
-    private static func currentOptions() -> RenderOptions {
-        lock.lock()
-        let opts = renderOptions
-        lock.unlock()
-        return opts
-    }
+    private static var displayPrimaries: [CGDirectDisplayID: DisplayPrimaries] = [:]
 
     private static func submit(_ change: (inout Pending) -> Void) {
         lock.lock()
@@ -286,12 +193,11 @@ enum DisplayEngine {
     }
 
     private static func write(_ target: Target, framePerDisplay: [CGDirectDisplayID: Target]?) {
-        let options = currentOptions()
-        let breath = currentBreathMultiplier
-        let breathNeutral = abs(breath - 1.0) < 0.001
-        let perDisplay = framePerDisplay ?? options.perDisplayTargets
-        let hasPerDisplayOverrides = !perDisplay.isEmpty
-        if !options.darkroom, target.darkroomMix < 0.004, !hasPerDisplayOverrides, breathNeutral, isNeutral(target) {
+        lock.lock()
+        let primaries = displayPrimaries
+        lock.unlock()
+        let perDisplay = framePerDisplay ?? [:]
+        if perDisplay.isEmpty, isNeutral(target) {
             // Writing an identity table would still replace the display profile.
             if !usingSystemProfile {
                 writeRestore()
@@ -304,8 +210,7 @@ enum DisplayEngine {
         var anyNonNeutral = false
         for displayID in displays {
             let displayTarget = perDisplay[displayID] ?? target
-            let effectiveDarkroomMix = options.darkroom ? 1.0 : displayTarget.darkroomMix
-            if effectiveDarkroomMix < 0.004, breathNeutral, isNeutral(displayTarget) {
+            if isNeutral(displayTarget) {
                 HardwareBrightnessController.shared.restore(displayID: displayID)
                 let base = baseline(for: displayID)
                 if base.isLinearIdentity {
@@ -316,23 +221,12 @@ enum DisplayEngine {
                 continue
             }
             anyNonNeutral = true
-            let baseSoftwareDim: Double
-            if options.useHardwareDimming {
-                baseSoftwareDim = HardwareBrightnessController.shared.applyDim(displayTarget.dim, for: displayID)
-            } else {
-                // On a backlight that is still lowered the dim would count twice.
-                HardwareBrightnessController.shared.restore(displayID: displayID)
-                baseSoftwareDim = displayTarget.dim
-            }
-            let softwareDim = min(1.0, max(0.0, baseSoftwareDim * breath))
-            let primaries = options.displayPrimaries[displayID] ?? .sRGB
-            let gains = lutAdjustedGains(
+            let softwareDim = min(1, max(0, HardwareBrightnessController.shared.applyDim(displayTarget.dim, for: displayID)))
+            let gains = ColorScience.lutGains(
                 kelvin: displayTarget.kelvin,
                 dim: softwareDim,
-                darkroom: options.darkroom,
-                darkroomMix: effectiveDarkroomMix,
-                primaries: primaries,
-                useBradford: options.useBradford
+                darkroomMix: displayTarget.darkroomMix,
+                primaries: primaries[displayID] ?? .sRGB
             )
             wrote = apply(display: displayID, red: gains.r, green: gains.g, blue: gains.b) || wrote
         }
@@ -345,7 +239,7 @@ enum DisplayEngine {
         usingSystemProfile = false
         guard wrote else { return }
         writes += 1
-        if options.darkroom || target.darkroomMix > 0.05 || target.kelvin < Schedule.dayKelvin - 1 {
+        if target.darkroomMix > 0.05 || target.kelvin < Schedule.dayKelvin - 1 {
             // First warm frame on screen, from the schedule, a fade or a scrub.
             DispatchQueue.main.async { Analytics.activatedOnce("first_warmth") }
         }
@@ -353,8 +247,6 @@ enum DisplayEngine {
 
     /// Tinted frames that reached the displays. Read after `flush()`.
     private(set) static var writes = 0
-    /// Whether the last write used the microsecond formula fast-path or the 1024-entry LUT.
-    private(set) static var lastWritePath: WritePath = .none
 
     private static func writeRestore() {
         HardwareBrightnessController.shared.restoreAllAndWait(timeout: 0.35)
@@ -364,7 +256,6 @@ enum DisplayEngine {
         lastWrittenTarget = nil
         lastWrittenPerDisplay = nil
         usingSystemProfile = true
-        lastWritePath = .none
     }
 
     /// Heuristic attenuation of the display's blue primary below daylight.
@@ -440,7 +331,6 @@ enum DisplayEngine {
                 0, b, 1
             )
             if err == .success {
-                lastWritePath = .formulaFastPath
                 return true
             }
         }
@@ -448,10 +338,7 @@ enum DisplayEngine {
         scale(base.red, by: red, into: &scratch.red)
         scale(base.green, by: green, into: &scratch.green)
         scale(base.blue, by: blue, into: &scratch.blue)
-        let ok = CGSetDisplayTransferByTable(display, UInt32(base.red.count), scratch.red, scratch.green, scratch.blue)
-            == .success
-        lastWritePath = .gammaTable
-        return ok
+        return CGSetDisplayTransferByTable(display, UInt32(base.red.count), scratch.red, scratch.green, scratch.blue) == .success
     }
 
     private static func baseline(for display: CGDirectDisplayID) -> GammaTable {

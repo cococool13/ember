@@ -13,7 +13,7 @@ super-properties, privacy rules and keys live there. Read it before changing ana
   autocapture, the posthog-ios floor (3.85.3; `project.yml` pins `from: 3.92.0`), `scripts/upload-dsyms.sh` and the
   Debug-only `--posthog-test-crash` flag. `AppDelegate.applicationDidFinishLaunching` (`Ember/EmberApp.swift`) calls
   `Analytics.start()`.
-- Settings toggle: "Share anonymous usage and crash reports" in `SettingsWindowView` (`Ember/MainWindow.swift`),
+- Settings toggle: "Share anonymous usage and crash reports" in `SettingsView` (`Ember/SettingsWindow.swift`),
   bound to `Analytics.isEnabled()` / `Analytics.setEnabled(_:)`. `Analytics.start()` skips `setup` entirely when it
   is off (`Analytics.startToken`) and calls `optIn()` right after `setup`; `start()` is idempotent, so turning the
   toggle on mid-run sets the SDK up then.

@@ -335,20 +335,6 @@ final class HardwareBrightnessController: @unchecked Sendable {
         control.isAvailable(on: displayID)
     }
 
-    /// Peak white of the panel (nits / cd/m²) at the user's own brightness, without Ember's dim, or `PhotonKernel` would count
-    /// that twice. Liquid Retina XDR and Retina panels peak near 500 nits in SDR, external monitors near 350.
-    func baselineNits(for displayID: CGDirectDisplayID) -> Double {
-        let peak: Double = CGDisplayIsBuiltin(displayID) != 0 ? 500.0 : 350.0
-        let monitor = control.monitor(on: displayID)
-        let share: Double
-        if let light = lock.withLock({ monitor.flatMap { backlights[$0] } }) {
-            share = light.luminance ?? pow(light.rebase.baseline, 2.2)
-        } else {
-            share = control.luminance(of: displayID) ?? control.brightness(of: displayID).map { pow($0, 2.2) } ?? 0.5
-        }
-        return max(12.0, peak * share)
-    }
-
     // MARK: Dimming
 
     /// Splits `requestedDim` between the backlight and the gamma table, sends the backlight its part, and returns what is

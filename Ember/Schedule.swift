@@ -105,10 +105,6 @@ struct DayPlan: Equatable, Sendable {
         fraction(eveningStartMinutes)
     }
 
-    var duskFraction: Double {
-        fraction(duskEndMinutes)
-    }
-
     func fraction(_ minutes: Double) -> Double {
         guard awakeMinutes > 0 else { return 0 }
         return min(1, max(0, minutes / awakeMinutes))
@@ -175,11 +171,7 @@ enum Schedule {
         }
         let seconds: TimeInterval
         if elapsed < plan.settleEndMinutes || (elapsed >= plan.eveningStartMinutes && elapsed < plan.awakeMinutes) {
-            // Land on bedtime instead of up to 4 seconds past it, so a tick always falls in the 5-second window of
-            // `WindDownCue.isBedtimeBreathWindow`, late timer included.
-            let untilBed = (plan.awakeMinutes - elapsed) * 60
-            let isBedNext = elapsed >= plan.eveningStartMinutes && untilBed > 0.01 && untilBed < 4
-            seconds = isBedNext ? untilBed : 4
+            seconds = 4
         } else if elapsed < plan.eveningStartMinutes {
             seconds = (plan.eveningStartMinutes - elapsed) * 60
         } else {

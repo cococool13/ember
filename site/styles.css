@@ -81,7 +81,7 @@ h2 { font: 700 clamp(32px, 4.2vw, 64px)/0.98 var(--face); letter-spacing: -0.035
 .krn-links a:last-child::after { transform: scaleX(1); background: var(--ember); }
 .krn-root :focus-visible { outline: 2px solid var(--krn-ink); outline-offset: 4px; border-radius: 2px; }
 .krn-head { position: absolute; left: 1.5cqi; right: 1.5cqi; bottom: 1.05cqi; margin: 0; font-size: var(--krn-f, 15.2cqi); font-weight: 700; line-height: 0.8; letter-spacing: var(--track-display); display: flex; flex-direction: column; z-index: 1; user-select: none; -webkit-user-select: none; text-transform: uppercase; }
-.krn-row { display: flex; height: 0.8em; white-space: nowrap; justify-content: flex-start; }
+.krn-row { display: flex; flex: none; height: 0.8em; white-space: nowrap; justify-content: flex-start; }
 .krn-row[data-a="spread"] { justify-content: space-between; }
 .krn-row[data-a="right"] { justify-content: flex-end; gap: 0.22em; }
 .krn-w { display: block; white-space: nowrap; margin-left: -0.055em; }
@@ -130,20 +130,17 @@ h2 { font: 700 clamp(32px, 4.2vw, 64px)/0.98 var(--face); letter-spacing: -0.035
 .curve .fine { margin-top: var(--s4); max-width: 46em; }
 @media (prefers-reduced-motion: reduce) { .clock { transition: none; } }
 
-/* ---------- Three nights ---------- */
-.nights { padding-block: var(--s8); border-top: 1px solid var(--rule); }
+/* ---------- Three nights: each row is lit by that night's real screen white ---------- */
+.nights { padding-block: var(--s8) 0; border-top: 1px solid var(--rule); }
 .night-rows { list-style: none; padding: 0; margin: var(--s6) 0 0; }
-.night { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--s5); padding: var(--s3) var(--gutter) var(--s4); border-top: 1px solid var(--rule); }
-.night:last-child { border-bottom: 1px solid var(--rule); }
-.night-word { font: 700 min(11.5vw, 210px)/0.8 var(--face); letter-spacing: var(--track-display); text-transform: uppercase; white-space: nowrap; }
-.night-chip { display: grid; grid-template-columns: 56px minmax(0, 15em); gap: var(--s2) var(--s4); align-items: start; padding-bottom: 0.4em; color: var(--ash-2); font-size: 15px; line-height: 1.4; }
-.night-chip::before { content: ""; grid-row: span 2; width: 56px; aspect-ratio: 1; border-radius: 50%; background: var(--chip, var(--ember)); box-shadow: inset 0 0 0 1px rgb(239 228 214 / 0.12); }
-.night-chip b { color: var(--ash); font-weight: 600; font-variant-numeric: tabular-nums; }
+.night { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 17em); align-items: center; gap: var(--s5); padding: var(--s5) var(--gutter); background: var(--chip, var(--coal-raised)); color: #fff; }
+.night-word { margin-left: -0.05em; font: 700 min(11.5vw, 210px)/0.8 var(--face); letter-spacing: var(--track-display); text-transform: uppercase; white-space: nowrap; }
+.night-note { font-size: 17px; line-height: 1.4; }
+.night-note b { display: block; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* ---------- Stays out of your way ---------- */
-.way { background: var(--coal-raised); padding-block: var(--s8); margin-top: var(--s8); }
+.way { background: var(--coal-raised); padding-block: var(--s8); }
 .way-grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: var(--s7); align-items: start; }
-.way-shot { margin-top: calc(-1 * var(--s8) - var(--s7)); }
 .way-shot img { width: 100%; max-width: 420px; margin-inline: auto; filter: drop-shadow(0 30px 40px rgb(9 4 2 / 0.6)); }
 .way-shot figcaption { margin-top: var(--s3); text-align: center; color: var(--ash-2); font-size: 14px; }
 .ledger { margin-top: var(--s6); }
@@ -154,8 +151,9 @@ h2 { font: 700 clamp(32px, 4.2vw, 64px)/0.98 var(--face); letter-spacing: -0.035
 
 /* ---------- $9 once: the inverted poster ---------- */
 .get { background: var(--ash); color: var(--coal); padding-block: var(--s7) var(--s8); container-type: inline-size; }
-.price { padding-inline: calc(var(--gutter) - 0.03em); font: 700 30cqi/0.82 var(--face); letter-spacing: var(--track-display); text-transform: uppercase; white-space: nowrap; }
-.get-body { margin-top: var(--s6); }
+.price { padding-inline: calc(var(--gutter) - 0.055em) var(--gutter); font: 700 30cqi/0.82 var(--face); letter-spacing: var(--track-display); text-transform: uppercase; white-space: nowrap; }
+.get-body { position: relative; margin-top: var(--s6); }
+.get-icon { position: absolute; top: calc(-1 * var(--s4)); right: calc(var(--gutter) - 4px); width: 264px; height: 288px; object-fit: cover; object-position: 0 0; }
 .get .lede, .get .facts { color: var(--coal-2); }
 .get .lede { margin-top: 0; }
 .cta-row { display: flex; flex-wrap: wrap; gap: var(--s3); margin-block: var(--s5); }
@@ -190,7 +188,7 @@ h2 { font: 700 clamp(32px, 4.2vw, 64px)/0.98 var(--face); letter-spacing: -0.035
 .footer nav { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s5); }
 .footer a { display: inline-block; padding-block: 6px; text-decoration: none; }
 .footer a:hover { color: var(--ash); }
-.mark-link { display: inline-flex; align-items: center; gap: var(--s2); color: var(--ash); font-weight: 600; font-size: 17px; }
+.footer .mark-link { display: inline-flex; align-items: center; gap: var(--s2); color: var(--ash); font-weight: 600; font-size: 17px; }
 .mark-disc { fill: #171717; stroke: var(--ember); stroke-opacity: 0.55; stroke-width: 0.8; }
 .mark-crescent { fill: var(--ember); }
 
@@ -208,13 +206,13 @@ h2 { font: 700 clamp(32px, 4.2vw, 64px)/0.98 var(--face); letter-spacing: -0.035
 /* ---------- Narrow ---------- */
 @media (max-width: 860px) {
   .curve-head, .way-grid, .faq { grid-template-columns: minmax(0, 1fr); }
-  .way-shot { margin-top: calc(-1 * var(--s8)); }
   .way-shot img { max-width: 300px; }
   .night { grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
   .ledger div { grid-template-columns: minmax(0, 1fr); gap: var(--s1); }
-  .curve, .nights, .way, .faq { padding-block: var(--s7); }
-  .way { margin-top: var(--s7); }
+  .curve, .way, .faq { padding-block: var(--s7); }
+  .nights { padding-top: var(--s7); }
   .band { height: 40px; }
+  .get-icon { position: static; width: 144px; height: 144px; margin: var(--s5) -14px 0; }
 }
 @media (max-width: 480px) {
   .band-ticks span:nth-child(2n) { visibility: hidden; }

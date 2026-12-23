@@ -2,7 +2,7 @@ import XCTest
 @testable import Ember
 
 final class SolarTests: XCTestCase {
-    func testBrunswickEquinoxHasMorningSunriseAndEveningSunset() {
+    func testEquinoxHasMorningSunriseAndEveningSunset() {
         var calendar = Calendar(identifier: .gregorian)
         let tz = TimeZone(identifier: "America/New_York")!
         calendar.timeZone = tz
@@ -14,8 +14,8 @@ final class SolarTests: XCTestCase {
         let noon = calendar.date(from: c)!
         let events = Solar.events(
             on: noon,
-            latitude: Solar.fallbackLatitude,
-            longitude: Solar.fallbackLongitude,
+            latitude: 31.1499,
+            longitude: -81.4915,
             timeZone: tz
         )
         XCTAssertNotNil(events)
@@ -37,8 +37,8 @@ final class SolarTests: XCTestCase {
             c.hour = 12
             return Solar.events(
                 on: calendar.date(from: c)!,
-                latitude: Solar.fallbackLatitude,
-                longitude: Solar.fallbackLongitude,
+                latitude: 31.1499,
+                longitude: -81.4915,
                 timeZone: tz
             )!
         }
