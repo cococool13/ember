@@ -90,8 +90,8 @@ vec4 form(vec2 q,out float face){
   col=mix(col,vec3(1.),.07*pow(1.-max(dot(n,-rd),0.),4.));
   col*=vec3(.965,.972,.985);
   /* smoked chrome: the mark is a dark disc, so the softbox lands as a warm sheen, never a white hole */
-  col=min(col,vec3(1.35));
-  col=col*vec3(.26,.225,.2)+pow(col,vec3(4.))*vec3(.115,.095,.078);
+  float lum=max(col.r,max(col.g,col.b));
+  col=min(col,vec3(1.))*vec3(.24,.21,.185)+vec3(1.,.86,.72)*.5*(1.-exp(-.16*pow(lum,4.)));
   /* the silhouette sinks into shadow instead of catching stray letters */
   col*=smoothstep(0.,.3,face)*.8+.2;
   /* the ember crescent: glazed enamel, hot on the middle of the limb, deep at the tips */
@@ -124,7 +124,9 @@ void main(){
     float bb=dot(pp,LD),hh=bb*bb-(dot(pp,pp)-2.4);
     if(hh>0.){
       hh=sqrt(hh);float t=max(-bb-hh,.02),t1=-bb+hh,res=1.;
-      for(int i=0;i<28;i++){float d=map(pp+LD*t);res=min(res,uSh.x*d/t);if(res<0.||t>t1)break;t+=clamp(d,.025,.22);}
+      /* a per-pixel start, so the penumbra is grain and not rings */
+      t+=.12*fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+      for(int i=0;i<40;i++){float d=map(pp+LD*t);res=min(res,uSh.x*d/t);if(res<0.||t>t1)break;t+=clamp(d,.025,.12);}
       sh=(1.-smoothstep(0.,1.,max(res,0.)))*uSh.y;
       sh+=uSh.z*exp(-max(map(pp),0.)*3.2/SAFE);
     }
