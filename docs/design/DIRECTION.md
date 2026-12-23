@@ -47,8 +47,8 @@ A coal sphere held in a lit amber glass crescent, on a sunset gradient: the menu
 
 Native SwiftUI in AppKit, macOS 14+. No WebGL. Kron's language translated:
 
-- **Bold edge-to-edge type** on the welcome step of Setup ("WARM / AFTER SUNSET"), a new About pane in the main window ("EMBER") and the license window header ("EMBER", "$9 one time."): SF Pro heavy, tight tracking, fitted to the window's width (`PosterLayout`). Setup, the main window and the license window were already dark-only; only the panel follows system appearance.
-- **One chrome moment, once:** the Ember lens as a SwiftUI Metal shader (`.colorEffect`), on the Setup welcome step only. It turns slowly; Reduce Motion shows one still frame; Reduce Transparency does not affect it (it is opaque).
+- **Bold edge-to-edge type** in Setup ("WARM / AFTER SUNSET") and the license window header ("EMBER", "$9 one time."): SF Pro heavy, tight tracking, fitted to the window's width (`PosterLayout`). Setup, Settings and the license window are dark-only; only the panel follows system appearance.
+- **One chrome moment, once:** the Ember lens as a SwiftUI Metal shader (`.colorEffect`), in Setup only. It turns slowly; Reduce Motion shows one still frame; Reduce Transparency does not affect it (it is opaque).
 - **Spring letters** beside the lens: each letter on `.interpolatingSpring(stiffness: 170, damping: 15)`, leaning up to 17° away from it as it passes.
 - **The panel stays quiet:** used nightly, so no chrome and no springs there. Coal and Ash tokens in dark, the system's own light appearance in light, the dial unchanged in behaviour, the ember crescent the only accent.
 - The menu bar mark keeps its template geometry (ring by day, crescent at dusk and night).

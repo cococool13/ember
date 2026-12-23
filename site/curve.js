@@ -185,7 +185,7 @@
   /** Mired-based warmth, 0 = coolest (6800K), 1 = warmest (1600K); SunTimeline's y axis. */
   const warmth = (kelvin) => clamp01((1e6 / kelvin - 147) / (625 - 147));
 
-  /** Brunswick, GA on 2026-11-21 (the app's no-location fallback). Wake 7:00, bed 11:00 PM. */
+  /** Brunswick, GA on 2026-11-21. Wake 7:00, bed 11:00 PM. */
   const DEFAULT_PLAN = plan({
     wake: 420,
     bed: 1380,

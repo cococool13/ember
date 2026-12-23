@@ -58,7 +58,7 @@ const readout = document.getElementById('readout');
 const fill = document.getElementById('band-fill');
 const headEl = document.getElementById('band-head');
 if (curve && input && clock && readout && fill && headEl) {
-  // Brunswick, GA (the app's no-location fallback) on a late-November day; wake 7:00, bed 11:00 PM.
+  // Brunswick, GA on a late-November day; wake 7:00, bed 11:00 PM.
   const plan = curve.plan({ wake: 420, bed: 1380, sunrise: 421, sunset: 1048 });
   /** The colour the display shows for white at this minute: gains × dim, the gamma write. */
   const white = (/** @type {number} */ m) => {
