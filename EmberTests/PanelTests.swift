@@ -4,19 +4,6 @@ import SwiftUI
 import XCTest
 
 final class PanelTests: XCTestCase {
-    func testSunLineFollowsPermission() {
-        XCTAssertEqual(SunLine.resolve(access: .unknown, times: "7:00 AM – 8:00 PM"), .offer)
-        XCTAssertEqual(SunLine.resolve(access: .asking, times: nil), .offer)
-        XCTAssertEqual(SunLine.resolve(access: .locating, times: "7:00 AM – 8:00 PM").caption, "Finding sun times")
-        XCTAssertEqual(SunLine.resolve(access: .allowed, times: "7:00 AM – 8:00 PM").caption, "7:00 AM – 8:00 PM")
-        XCTAssertEqual(SunLine.resolve(access: .allowed, times: nil), .locating)
-        XCTAssertEqual(
-            SunLine.resolve(access: .denied, times: "7:00 AM – 8:00 PM").caption,
-            "7:00 AM – 8:00 PM · Brunswick, GA"
-        )
-        XCTAssertEqual(SunLine.resolve(access: .denied, times: nil).caption, "No sun times today · Brunswick, GA")
-    }
-
     func testMenuBarClickDismisses() {
         XCTAssertEqual(StatusToggle.decide(panelOpen: false, leaving: false, sameEvent: false), .open)
         XCTAssertEqual(StatusToggle.decide(panelOpen: true, leaving: false, sameEvent: false), .close)
@@ -132,16 +119,6 @@ final class PanelTests: XCTestCase {
         let model = AppModel(defaults: defaults, licenseLocked: false)
         defaults.removePersistentDomain(forName: suite)
         return model
-    }
-
-    @MainActor
-    func testSettingsAndSetupRender() {
-        let model = makeModel()
-        XCTAssertEqual(renderView(SettingsWindowView().environmentObject(model).frame(width: 568, height: 640), name: "panel-settings", width: 568).width, 568)
-        XCTAssertEqual(renderView(MainWindowView().environmentObject(model).frame(width: 660, height: 556), name: "main-window", width: 660).width, 660)
-        for step in 0 ... 2 {
-            XCTAssertEqual(renderView(SetupView(finish: {}, step: step).environmentObject(model), name: "setup-\(step)", width: 480).height, 520)
-        }
     }
 
     @MainActor

@@ -21,76 +21,10 @@ enum VideoApps {
     }
 }
 
-/// How the screen should look while one app is in front, in the evening and at night.
-struct OpticalAppProfile: Codable, Equatable, Identifiable, Sendable {
-    enum Look: Codable, Equatable, Sendable {
-        case preset(Preset)
-        case custom(kelvin: Double, dim: Double)
-    }
-
-    enum Preset: String, Codable, CaseIterable, Sendable {
-        case cinema, reading, warm, darkroom, trueColor
-
-        var title: String {
-            switch self {
-            case .cinema: return "Cinema"
-            case .reading: return "Reading"
-            case .warm: return "Warm"
-            case .darkroom: return "Darkroom"
-            case .trueColor: return "True color"
-            }
-        }
-
-        var target: DisplayEngine.Target {
-            switch self {
-            case .cinema: return DisplayEngine.Target(kelvin: 5200, dim: 0.94)
-            case .reading: return DisplayEngine.Target(kelvin: 3400, dim: 0.80)
-            case .warm: return DisplayEngine.Target(kelvin: 2200, dim: 0.68)
-            case .darkroom: return DisplayEngine.Target(kelvin: 1800, dim: 0.45, darkroomMix: 1)
-            case .trueColor: return .neutral
-            }
-        }
-    }
-
-    var bundleID: String
-    var appName: String
-    var look: Look
-    var enabled = true
-
-    var id: String { bundleID }
-
-    /// The same profile with custom values that are finite and in range, so
-    /// nothing downstream traps on them and they can be saved as JSON.
-    var sanitized: OpticalAppProfile {
-        guard case let .custom(kelvin, dim) = look else { return self }
-        var copy = self
-        copy.look = .custom(
-            kelvin: kelvin.isFinite ? min(6500, max(1200, kelvin)) : Schedule.dayKelvin,
-            dim: dim.isFinite ? min(1, max(0.2, dim)) : Schedule.dayDim
-        )
-        return copy
-    }
-
-    var target: DisplayEngine.Target {
-        switch sanitized.look {
-        case let .preset(preset): return preset.target
-        case let .custom(kelvin, dim): return DisplayEngine.Target(kelvin: kelvin, dim: dim)
-        }
-    }
-
-    var title: String {
-        switch look {
-        case let .preset(preset): return preset.title
-        case .custom: return "\(Int(target.kelvin.rounded())) K"
-        }
-    }
-}
-
 enum ContextOverride: Equatable, Sendable {
     case none
     case cameraSafe
     case cinema(appName: String)
-    case app(OpticalAppProfile)
 
     var target: DisplayEngine.Target? {
         switch self {
@@ -99,92 +33,23 @@ enum ContextOverride: Equatable, Sendable {
         case .cameraSafe:
             return DisplayEngine.Target(kelvin: 4200, dim: 0.86)
         case .cinema:
-            return OpticalAppProfile.Preset.cinema.target
-        case let .app(profile):
-            return profile.target
+            return DisplayEngine.Target(kelvin: 5200, dim: 0.94)
         }
-    }
-
-    var label: String? {
-        switch self {
-        case .none:
-            return nil
-        case .cameraSafe:
-            return "Camera-safe"
-        case let .cinema(appName):
-            return "Cinema · \(appName)"
-        case let .app(profile):
-            return "\(profile.title) · \(profile.appName)"
-        }
-    }
-
-    /// The override asks for pure red.
-    var isDarkroom: Bool {
-        (target?.darkroomMix ?? 0) > 0
     }
 }
 
 @MainActor
 final class ContextMonitor: ObservableObject {
-    @Published var cameraSafeEnabled: Bool {
-        didSet { defaults.set(cameraSafeEnabled, forKey: Keys.cameraSafeEnabled) }
-    }
-
-    @Published var cinemaModeEnabled: Bool {
-        didSet { defaults.set(cinemaModeEnabled, forKey: Keys.cinemaModeEnabled) }
-    }
-
-    @Published var syncMacAppearance: Bool {
-        didSet { defaults.set(syncMacAppearance, forKey: Keys.syncMacAppearance) }
-    }
-
-    /// Per-app looks, matched by bundle ID against the app in front.
-    @Published var appProfiles: [OpticalAppProfile] {
-        didSet {
-            if let data = try? JSONEncoder().encode(appProfiles.map(\.sanitized)) {
-                defaults.set(data, forKey: Keys.appProfiles)
-            }
-            matchAppProfile()
-        }
-    }
-
     @Published private(set) var isCameraActive: Bool = false
     @Published private(set) var activeCinemaApp: String? = nil
-    @Published private(set) var activeAppProfile: OpticalAppProfile? = nil
 
-    var activeOverride: ContextOverride {
-        if cameraSafeEnabled && isCameraActive {
-            return .cameraSafe
-        }
-        if let activeAppProfile {
-            return .app(activeAppProfile)
-        }
-        if cinemaModeEnabled, let appName = activeCinemaApp, !appName.isEmpty {
-            return .cinema(appName: appName)
-        }
-        return .none
-    }
-
-    private let defaults: UserDefaults
     private var started = false
-    private var lastSyncedDarkMode: Bool?
-    private var frontmostBundleID: String?
     private var workspaceObservers: [NSObjectProtocol] = []
 
     private let cmioQueue = DispatchQueue(label: "com.cohen.ember.cmio", qos: .utility)
-    private static let appearanceQueue = DispatchQueue(label: "com.cohen.ember.appearance", qos: .utility)
 
     private var devicesListener: CMIOObjectPropertyListenerBlock?
     private var deviceRunningListeners: [CMIOObjectID: CMIOObjectPropertyListenerBlock] = [:]
-
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        cameraSafeEnabled = defaults.object(forKey: Keys.cameraSafeEnabled) as? Bool ?? true
-        cinemaModeEnabled = defaults.object(forKey: Keys.cinemaModeEnabled) as? Bool ?? true
-        syncMacAppearance = defaults.object(forKey: Keys.syncMacAppearance) as? Bool ?? false
-        appProfiles = defaults.data(forKey: Keys.appProfiles)
-            .flatMap { try? JSONDecoder().decode([OpticalAppProfile].self, from: $0) } ?? []
-    }
 
     func start() {
         guard !AppModel.isRunningTests, !started else { return }
@@ -202,20 +67,9 @@ final class ContextMonitor: ObservableObject {
         removeWorkspaceObservers()
         isCameraActive = false
         activeCinemaApp = nil
-        frontmostBundleID = nil
-        activeAppProfile = nil
-    }
-
-    private func matchAppProfile() {
-        let match = appProfiles.first { $0.enabled && $0.bundleID == frontmostBundleID }?.sanitized
-        if activeAppProfile != match {
-            activeAppProfile = match
-        }
     }
 
     func refreshCinemaState(frontmostApp: NSRunningApplication?) {
-        frontmostBundleID = frontmostApp?.bundleIdentifier
-        matchAppProfile()
         let nextCinemaApp: String?
         if let app = frontmostApp, VideoApps.isVideoPlayer(app.bundleIdentifier) {
             let screenFrames = Self.quartzScreenRects()
@@ -249,58 +103,18 @@ final class ContextMonitor: ObservableObject {
         }
     }
 
-    func applySyncedAppearance(for phase: Phase) {
-        guard syncMacAppearance, !AppModel.isRunningTests else { return }
-        let wantsDark = phase == .evening || phase == .night
-        guard lastSyncedDarkMode != wantsDark else { return }
-        lastSyncedDarkMode = wantsDark
-        Self.appearanceQueue.async {
-            if Self.setNativeAppearanceDarkMode(wantsDark) {
-                return
-            }
-            let flag = wantsDark ? "true" : "false"
-            let source = "tell application \"System Events\" to tell appearance preferences to set dark mode to \(flag)"
-            guard let script = NSAppleScript(source: source) else { return }
-            var error: NSDictionary?
-            script.executeAndReturnError(&error)
-        }
-    }
-
-    private typealias SLSSetAppearanceThemeLegacyFn = @convention(c) (Bool) -> Void
-    private nonisolated static let setAppearanceThemeLegacyFn: SLSSetAppearanceThemeLegacyFn? = {
-        guard let handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY),
-              let sym = dlsym(handle, "SLSSetAppearanceThemeLegacy")
-        else {
-            return nil
-        }
-        return unsafeBitCast(sym, to: SLSSetAppearanceThemeLegacyFn.self)
-    }()
-
-    /// Native <1 ms macOS Dark Mode toggle via SkyLight, avoiding AppleScript & Automation prompts.
-    private nonisolated static func setNativeAppearanceDarkMode(_ dark: Bool) -> Bool {
-        guard let fn = setAppearanceThemeLegacyFn else { return false }
-        fn(dark)
-        return true
-    }
-
     nonisolated static func resolveOverride(
         cameraActive: Bool,
-        cameraSafeEnabled: Bool,
         cinemaApp: String?,
-        cinemaModeEnabled: Bool,
-        appProfile: OpticalAppProfile? = nil,
         currentPhase: Phase
     ) -> ContextOverride {
         guard currentPhase == .evening || currentPhase == .night else {
             return .none
         }
-        if cameraSafeEnabled && cameraActive {
+        if cameraActive {
             return .cameraSafe
         }
-        if let appProfile, appProfile.enabled {
-            return .app(appProfile)
-        }
-        if cinemaModeEnabled, let app = cinemaApp, !app.isEmpty {
+        if let app = cinemaApp, !app.isEmpty {
             return .cinema(appName: app)
         }
         return .none
@@ -525,12 +339,5 @@ final class ContextMonitor: ObservableObject {
                 height: frame.height
             )
         }
-    }
-
-    private enum Keys {
-        static let cameraSafeEnabled = "ember.context.cameraSafeEnabled"
-        static let cinemaModeEnabled = "ember.context.cinemaModeEnabled"
-        static let syncMacAppearance = "ember.context.syncMacAppearance"
-        static let appProfiles = "ember.context.appProfiles"
     }
 }

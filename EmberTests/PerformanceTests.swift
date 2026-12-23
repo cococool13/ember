@@ -28,33 +28,22 @@ final class PerformanceTests: XCTestCase {
             XCTAssertTrue(status.open())
             status.closeImmediately()
         }
-        benchmark("main-first-open", count: 20) {
-            let windows = EmberWindows(model: model)
-            windows.showMain()
-            for window in NSApp.windows where window.title == "Your light" || window.title == "Ember" {
-                window.displayIfNeeded()
-                window.close()
-            }
-        }
         benchmark("settings-first-open", count: 20) {
-            let windows = EmberWindows(model: model)
-            windows.showPreferences()
+            let settings = SettingsWindow(model: model)
+            settings.show()
             for window in NSApp.windows where window.title == "Ember Settings" {
                 window.displayIfNeeded()
                 window.close()
             }
         }
-        let windows = EmberWindows(model: model)
-        windows.showMain()
-        windows.showPreferences()
-        benchmark("main-reopen", count: 30) { windows.showMain() }
-        benchmark("settings-reopen", count: 30) { windows.showPreferences() }
-        for window in NSApp.windows where window.title == "Ember Settings" || window.title == "Your light" || window.title == "Ember" {
+        let settings = SettingsWindow(model: model)
+        settings.show()
+        benchmark("settings-reopen", count: 30) { settings.show() }
+        for window in NSApp.windows where window.title == "Ember Settings" {
             window.close()
         }
         benchmarkLayout("panel", model: model, view: MenuBarView(), size: NSSize(width: Theme.panelWidth, height: Theme.panelHeight))
-        benchmarkLayout("main", model: model, view: MainWindowView(), size: NSSize(width: 660, height: 556))
-        benchmarkLayout("settings", model: model, view: SettingsWindowView(), size: NSSize(width: 568, height: 400))
+        benchmarkLayout("settings", model: model, view: SettingsView(), size: NSSize(width: 520, height: 680))
         benchmarkLayout("setup", model: model, view: SetupView(finish: {}), size: NSSize(width: 480, height: 520))
     }
 

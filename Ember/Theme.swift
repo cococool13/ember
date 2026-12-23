@@ -14,8 +14,6 @@ enum Theme {
     static let ash2 = Color(red: 179 / 255, green: 166 / 255, blue: 148 / 255)
     /// `#CC6437`, 4.7:1 on Coal.
     static let ember = Color(red: 204 / 255, green: 100 / 255, blue: 55 / 255)
-    /// The chrome's shadow: a burnt tint of Coal, never grey.
-    static let burnt = Color(red: 9 / 255, green: 4 / 255, blue: 2 / 255)
 
     // Older role names, now on the Coal palette.
     static let void = coal
@@ -27,9 +25,6 @@ enum Theme {
     static let steel = Color(red: 62 / 255, green: 52 / 255, blue: 45 / 255)
     static let white = ashInk
     static let pillBorder = Color(red: 94 / 255, green: 82 / 255, blue: 73 / 255)
-    static let pillMuted = ash2
-    static let switchOff = Color(red: 94 / 255, green: 82 / 255, blue: 73 / 255)
-    static let knob = ashInk
 
     static let cardRadius: CGFloat = 12
     static let panelRadius: CGFloat = 14
@@ -75,19 +70,16 @@ extension View {
     }
 }
 
-/// Website mini-button: tight capsule, hairline, rust only when it is the active state.
+/// Website mini-button: tight capsule, hairline.
 struct MiniPillStyle: ButtonStyle {
-    var emphasized = false
-
     func makeBody(configuration: Configuration) -> some View {
-        MiniPillBody(emphasized: emphasized, isPressed: configuration.isPressed) {
+        MiniPillBody(isPressed: configuration.isPressed) {
             configuration.label
         }
     }
 }
 
 private struct MiniPillBody<Label: View>: View {
-    var emphasized: Bool
     var isPressed: Bool
     @ViewBuilder var label: () -> Label
     @State private var hover = false
@@ -96,7 +88,7 @@ private struct MiniPillBody<Label: View>: View {
     var body: some View {
         label()
             .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(emphasized ? Theme.ember : Theme.ash)
+            .foregroundStyle(Theme.ash)
             .padding(.vertical, 4)
             .padding(.horizontal, 10)
             .frame(minHeight: 26)
@@ -104,128 +96,12 @@ private struct MiniPillBody<Label: View>: View {
             .background(Capsule(style: .circular).fill(Color.white.opacity(hover && !isPressed ? 0.06 : 0)))
             .overlay(
                 Capsule(style: .circular).strokeBorder(
-                    (emphasized ? Theme.ember : Theme.pillBorder).opacity(isPressed ? 0.5 : 1),
+                    Theme.pillBorder.opacity(isPressed ? 0.5 : 1),
                     lineWidth: Theme.hairline
                 )
             )
             .opacity(!enabled ? 0.55 : isPressed ? 0.7 : 1)
             .onHover { hover = $0 }
-    }
-}
-
-/// Small round hairline stepper, same border as the website mini-button.
-struct RoundGlyphStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(Theme.ash)
-            .frame(width: 22, height: 22)
-            .contentShape(Circle())
-            .overlay(
-                Circle().strokeBorder(Theme.pillBorder.opacity(configuration.isPressed ? 0.5 : 1), lineWidth: Theme.hairline)
-            )
-            .opacity(configuration.isPressed ? 0.7 : 1)
-    }
-}
-
-/// Website switch: 30×18 track, rust when on, white knob.
-struct EmberSwitch: View {
-    @Binding var isOn: Bool
-    var label: String
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        Button {
-            isOn.toggle()
-        } label: {
-            ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule(style: .circular)
-                    .fill(isOn ? Theme.ember : Theme.switchOff)
-                    .frame(width: 30, height: 18)
-                Circle()
-                    .fill(Theme.knob)
-                    .frame(width: 12, height: 12)
-                    .padding(3)
-            }
-            .frame(minWidth: 32, minHeight: 32)
-            .contentShape(Rectangle())
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isOn)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .accessibilityValue(isOn ? "On" : "Off")
-        .accessibilityAddTraits(.isToggle)
-    }
-}
-
-/// Label on the left, website switch on the right.
-struct ToggleRow: View {
-    var title: String
-    var caption: String?
-    @Binding var isOn: Bool
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(Theme.body(13))
-                    .foregroundStyle(Theme.white)
-                if let caption {
-                    Text(caption)
-                        .font(Theme.body(12))
-                        .foregroundStyle(Theme.smoke)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Spacer(minLength: 8)
-            EmberSwitch(isOn: $isOn, label: title)
-        }
-        .padding(.vertical, 12)
-    }
-}
-
-/// Equal pills. The chosen one takes the rust hairline, like the website night control.
-struct SegmentedPills<Option: Hashable>: View {
-    var options: [Option]
-    var label: (Option) -> String
-    @Binding var selection: Option
-
-    var body: some View {
-        HStack(spacing: 6) {
-            ForEach(options, id: \.self) { option in
-                let selected = option == selection
-                Button(label(option)) { selection = option }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(selected ? Theme.white : Theme.pillMuted)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .padding(.horizontal, 6)
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: 30)
-                    .background(Capsule(style: .circular).fill(selected ? Theme.graphite : .clear))
-                    .contentShape(Capsule(style: .circular))
-                    .overlay(
-                        Capsule(style: .circular).strokeBorder(
-                            selected ? Theme.ember : Color.white.opacity(0.13),
-                            lineWidth: Theme.hairline
-                        )
-                    )
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
-    }
-}
-
-/// Quiet toolbar hit targets, with the Mac focus ring supplied by Button.
-struct IconButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 14, weight: .regular))
-            .foregroundStyle(Theme.ash)
-            .frame(width: 30, height: 30)
-            .background(RoundedRectangle(cornerRadius: 7).fill(configuration.isPressed ? Theme.graphite : .clear))
-            .contentShape(Rectangle())
     }
 }
 

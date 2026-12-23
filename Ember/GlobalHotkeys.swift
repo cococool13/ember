@@ -1,37 +1,13 @@
 import Carbon.HIToolbox
-import Combine
 import Foundation
 
 /// Global keyboard shortcuts registered through Carbon so Ember requires zero
 /// Accessibility permissions.
-enum EmberHotkeyAction: String, CaseIterable, Identifiable, Sendable {
+enum EmberHotkeyAction: CaseIterable, Sendable {
     case togglePause
     case toggleDarkroom
     case toggleNightNow
     case peekTrueColor
-    case warmer
-    case cooler
-
-    var id: String {
-        rawValue
-    }
-
-    var title: String {
-        switch self {
-        case .togglePause:
-            return "Pause / Resume 1 hour"
-        case .toggleDarkroom:
-            return "Toggle Darkroom (Pure Red)"
-        case .toggleNightNow:
-            return "Start / End Night Light"
-        case .peekTrueColor:
-            return "Hold to Peek True Color"
-        case .warmer:
-            return "Warmer (-200 K)"
-        case .cooler:
-            return "Cooler (+200 K)"
-        }
-    }
 
     var shortcutLabel: String {
         switch self {
@@ -43,10 +19,6 @@ enum EmberHotkeyAction: String, CaseIterable, Identifiable, Sendable {
             return "⌃⌥N"
         case .peekTrueColor:
             return "⌃⌥L"
-        case .warmer:
-            return "⌃⌥["
-        case .cooler:
-            return "⌃⌥]"
         }
     }
 
@@ -61,10 +33,6 @@ enum EmberHotkeyAction: String, CaseIterable, Identifiable, Sendable {
             return 45 // N
         case .peekTrueColor:
             return 37 // L
-        case .warmer:
-            return 33 // [
-        case .cooler:
-            return 30 // ]
         }
     }
 
@@ -78,8 +46,6 @@ enum EmberHotkeyAction: String, CaseIterable, Identifiable, Sendable {
         case .toggleDarkroom: return 2
         case .toggleNightNow: return 3
         case .peekTrueColor: return 4
-        case .warmer: return 5
-        case .cooler: return 6
         }
     }
 
@@ -91,13 +57,9 @@ enum EmberHotkeyAction: String, CaseIterable, Identifiable, Sendable {
 /// Manages system-wide Carbon hotkeys for Ember, including press-and-hold
 /// true-color peek via both `kEventHotKeyPressed` and `kEventHotKeyReleased`.
 @MainActor
-final class GlobalHotkeys: ObservableObject {
+final class GlobalHotkeys {
     /// Four-character signature `"EMBR"` for Carbon `EventHotKeyID`.
     fileprivate nonisolated static let signature: OSType = 0x454D_4252
-
-    private enum Keys {
-        static let enabled = "globalHotkeysEnabled"
-    }
 
     /// Boxed Carbon handles so `deinit` can unregister without crossing actor isolation.
     private final class CarbonHandles: @unchecked Sendable {
@@ -116,48 +78,17 @@ final class GlobalHotkeys: ObservableObject {
         }
     }
 
-    @Published var enabled: Bool {
-        didSet {
-            defaults.set(enabled, forKey: Keys.enabled)
-            guard started, !AppModel.isRunningTests else { return }
-            if enabled {
-                registerAll()
-            } else {
-                unregisterAll()
-            }
-        }
-    }
-
     var onAction: ((EmberHotkeyAction) -> Void)?
     var onPeekChanged: ((Bool) -> Void)?
 
-    private let defaults: UserDefaults
     private let handles = CarbonHandles()
-    private var started = false
     private var isPeeking = false
-
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        enabled = defaults.object(forKey: Keys.enabled) as? Bool ?? true
-    }
 
     deinit {
         handles.unregisterAll()
     }
 
     func start() {
-        guard !AppModel.isRunningTests else { return }
-        started = true
-        guard enabled else { return }
-        registerAll()
-    }
-
-    func stop() {
-        started = false
-        unregisterAll()
-    }
-
-    private func registerAll() {
         guard !AppModel.isRunningTests, handles.eventHandler == nil else { return }
 
         var eventTypes = [
@@ -203,16 +134,8 @@ final class GlobalHotkeys: ObservableObject {
         }
     }
 
-    private func unregisterAll() {
-        handles.unregisterAll()
-        if isPeeking {
-            isPeeking = false
-            onPeekChanged?(false)
-        }
-    }
-
     fileprivate func handleHotKeyEvent(id: UInt32, kind: UInt32) {
-        guard enabled, let action = EmberHotkeyAction.from(hotKeyID: id) else {
+        guard let action = EmberHotkeyAction.from(hotKeyID: id) else {
             return
         }
 

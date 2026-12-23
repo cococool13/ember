@@ -60,7 +60,7 @@ final class LensTests: XCTestCase {
         XCTAssertEqual(layout.letters.filter { $0.row == 0 }.first?.x ?? -1, 0, accuracy: 0.5)
     }
 
-    /// Every app window in both system appearances. Set EMBER_PANEL_PNG to write them.
+    /// Setup with its lens, and the header of the license window. Set EMBER_PANEL_PNG to write them.
     @MainActor
     func testWindowsRender() throws {
         let suite = "EmberLensTests.\(UUID().uuidString)"
@@ -69,20 +69,8 @@ final class LensTests: XCTestCase {
         defaults.set(true, forKey: "enabled")
         let model = AppModel(defaults: defaults, licenseLocked: false)
         defaults.removePersistentDomain(forName: suite)
+        snapshot(SetupView(finish: {}).environmentObject(model).frame(width: 480, height: 520), name: "setup-shader")
         for (look, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
-            for step in 0 ... 2 {
-                XCTAssertEqual(render(SetupView(finish: {}, step: step).environmentObject(model),
-                                      name: "setup-\(step)-\(look)", width: 480, appearance: appearance).height, 520)
-            }
-            snapshot(SetupView(finish: {}, step: 0).environmentObject(model).frame(width: 480, height: 520),
-                     name: "setup-0-\(look)-shader")
-            XCTAssertEqual(render(MainWindowView().environmentObject(model).frame(width: 660, height: 556),
-                                  name: "main-\(look)", width: 660, appearance: appearance).width, 660)
-            XCTAssertEqual(render(SettingsWindowView().environmentObject(model).frame(width: 568, height: 640),
-                                  name: "settings-\(look)", width: 568, appearance: appearance).width, 568)
-            XCTAssertEqual(render(AboutPane().environmentObject(model).frame(width: 480, height: 556)
-                    .background(Theme.coal).preferredColorScheme(.dark),
-                name: "about-\(look)", width: 480, appearance: appearance).width, 480)
             let header = VStack(alignment: .leading, spacing: 6) {
                 PosterWord(word: "EMBER", maxSize: 72).frame(height: 60).foregroundStyle(Theme.ashInk)
                 Text("$9 one time.").font(Theme.body(13)).foregroundStyle(Theme.ember)

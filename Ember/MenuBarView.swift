@@ -4,13 +4,11 @@ import SwiftUI
 struct MenuBarView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
-    var inMainWindow = false
     /// Renders pin the clock here; the app leaves it nil.
     var clockOverride: Date?
 
-    /// The main window is Coal whatever the system appearance.
     private var colors: PanelColors {
-        inMainWindow || colorScheme == .dark ? .dark : .light
+        colorScheme == .dark ? .dark : .light
     }
 
     var body: some View {
@@ -25,24 +23,19 @@ struct MenuBarView: View {
                 .padding(.top, 10)
             actions
                 .padding(.top, 8)
-            if !inMainWindow {
-                Spacer(minLength: 0)
-                Rectangle().fill(colors.line).frame(height: Theme.hairline).padding(.bottom, 8)
-                footer
-            }
+            Spacer(minLength: 0)
+            Rectangle().fill(colors.line).frame(height: Theme.hairline).padding(.bottom, 8)
+            footer
         }
         .foregroundStyle(colors.ink)
-        .padding(.horizontal, inMainWindow ? 0 : 16)
-        .padding(.vertical, inMainWindow ? 0 : 12)
-        .frame(maxWidth: inMainWindow ? 364 : Theme.panelWidth)
-        .frame(width: inMainWindow ? nil : Theme.panelWidth, height: inMainWindow ? nil : Theme.panelHeight)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(width: Theme.panelWidth, height: Theme.panelHeight)
         // Solid: with a bright desktop showing through, Ember text on Coal would drop under 4.5:1.
-        .background(inMainWindow ? .clear : colors.ground)
-        .clipShape(.rect(cornerRadius: inMainWindow ? 0 : Theme.panelRadius))
+        .background(colors.ground)
+        .clipShape(.rect(cornerRadius: Theme.panelRadius))
         .overlay {
-            if !inMainWindow {
-                RoundedRectangle(cornerRadius: Theme.panelRadius).strokeBorder(colors.line, lineWidth: Theme.hairline)
-            }
+            RoundedRectangle(cornerRadius: Theme.panelRadius).strokeBorder(colors.line, lineWidth: Theme.hairline)
         }
     }
 
@@ -54,7 +47,7 @@ struct MenuBarView: View {
             PanelMasterSwitch(
                 isOn: $model.enabled,
                 colors: colors,
-                isDark: inMainWindow || colorScheme == .dark
+                isDark: colorScheme == .dark
             )
             .disabled(model.needsOnboarding || model.licenseLocked)
         }
@@ -69,13 +62,13 @@ struct MenuBarView: View {
         let minute = model.preview.map { preview in
             model.previewMinute ?? Double(preview.plan.wake.minutes) + preview.dayProgress * preview.plan.awakeMinutes
         } ?? nowMinute
-        let cue = PanelCue(model, inMainWindow: inMainWindow)
+        let cue = PanelCue(model)
         return VStack(spacing: 8) {
             ZStack {
                 DayDial(
                     plan: current.plan, strength: model.strength, minute: minute, phase: shown.phase,
                     active: model.isActive, lockReason: cue.lockReason, previewing: model.preview != nil,
-                    diameter: inMainWindow ? 204 : 170,
+                    diameter: 170,
                     onScrub: { scrub(to: $0) }, onEnd: { model.endScrub() }
                 )
                 // A sibling, so VoiceOver reads it apart from the dial's slider.
@@ -174,15 +167,10 @@ struct MenuBarView: View {
 
     private var footer: some View {
         HStack(spacing: 12) {
-            Button("Open Ember") { model.showMainWindow?() }
+            Button("Settings…") { model.showPreferences?() }
                 .buttonStyle(.plain)
-                .keyboardShortcut("o", modifiers: .command)
-            Spacer()
-            Button("Settings", systemImage: "gearshape") { model.showPreferences?() }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
-                .help("Settings")
                 .keyboardShortcut(",", modifiers: .command)
+            Spacer()
             Menu {
                 if model.nightUntil == nil {
                     Button("Start Night Light Now") { model.nightNow() }
@@ -300,8 +288,7 @@ struct PanelCue: Equatable {
     /// Why the dial can't preview. `AppModel.scrub` does nothing in these cases.
     var lockReason: String?
 
-    /// The main window shows nudges on a card of their own.
-    init(_ model: AppModel, inMainWindow: Bool = false) {
+    init(_ model: AppModel) {
         let state = model.preview ?? model.state
         let hasTint = !DisplayEngine.isNeutral(DisplayEngine.Target(state))
         let isLate = state.phase == .evening || state.phase == .night
@@ -325,21 +312,16 @@ struct PanelCue: Equatable {
             (headline, detail) = ("Paused", until ?? off)
         } else if model.peekingTrueColor {
             let key = EmberHotkeyAction.peekTrueColor.shortcutLabel
-            (headline, detail) = (model.isLoupeActive ? "Loupe" : "True color", "Release \(key) to return")
+            (headline, detail) = ("True color", "Release \(key) to return")
         } else if let name = model.colorAppName {
             headline = "True color"
-            if isLate, hasTint, !model.veiledDisplayIDs.isEmpty {
-                detail = "\(name) only, the rest stays warm"
-            } else if isLate, hasTint, model.isActive, model.displayManager.displays.contains(where: {
-                !$0.override.pinnedTrueColor && !model.bypassedDisplayIDs.contains($0.id)
+            if isLate, hasTint, model.isActive, model.displayManager.displays.contains(where: {
+                !model.bypassedDisplayIDs.contains($0.id)
             }) {
                 detail = "Other displays stay warm"
             } else {
                 detail = "While \(name) is in front"
             }
-        } else if hasTint, let main, main.override.pinnedTrueColor {
-            let pinned = "\(main.name) is pinned to true color"
-            (headline, detail) = (scheduled, model.preview == nil ? Self.notice(model) ?? pinned : pinned)
         } else {
             isWarm = isLate && !DisplayEngine.isNeutral(target)
             if model.preview != nil {
@@ -353,13 +335,11 @@ struct PanelCue: Equatable {
                     (headline, detail) = ("Camera-safe", "While your camera is on")
                 case let .cinema(app):
                     (headline, detail) = ("Cinema", "While \(app) fills the screen")
-                case let .app(profile):
-                    (headline, detail) = (profile.look.isCustom ? "App profile" : profile.title, "While \(profile.appName) is in front")
                 case .none:
                     headline = state.phase.title
                     if let notice = Self.notice(model) {
                         detail = notice
-                    } else if !inMainWindow, let nudge = ControlFormat.nudge(
+                    } else if let nudge = ControlFormat.nudge(
                         kelvin: model.manualKelvinOffset, dim: model.manualDimOffset, on: state
                     ) {
                         detail = nudge
@@ -380,14 +360,8 @@ struct PanelCue: Equatable {
         if model.colorAppName != nil || model.peekingTrueColor {
             return .neutral
         }
-        guard let main else { return scheduled }
-        if model.preview != nil {
-            // As `AppModel.showPreview` does.
-            return model.displayManager.effectiveTarget(
-                for: main.id, baseTarget: scheduled, colorBypassDisplayIDs: [], perDisplayBypass: false, colorAppActive: false
-            )
-        }
-        return model.lastDisplayPlans[main.id]?.target ?? scheduled
+        guard let main, model.preview == nil else { return scheduled }
+        return model.displayTargets[main.id] ?? scheduled
     }
 
     private static func lockReason(_ model: AppModel) -> String? {
@@ -433,17 +407,8 @@ struct PanelCue: Equatable {
     }
 }
 
-private extension OpticalAppProfile.Look {
-    var isCustom: Bool {
-        if case .custom = self {
-            return true
-        }
-        return false
-    }
-}
-
 extension EnvironmentValues {
-    /// True while the panel or the main window shows the light.
+    /// True while the panel shows the light.
     @Entry var panelClockRunning = false
 }
 

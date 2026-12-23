@@ -342,55 +342,18 @@ enum ColorScience {
         RGBGains(r: min(1.0, max(0.0, dim)), g: 0.0, b: 0.0)
     }
 
-    /// Unified channel-gain calculation for normal, Bradford, and continuous darkroom transitions.
-    /// `darkroomMix` in `0...1` smoothly cross-fades from normal chromatic adaptation (0) to
-    /// pure-red darkroom (1) at 120 Hz with zero green/blue snap.
-    ///
-    /// With Bradford on, these are linear-light gains: what the thermostat's photometry needs, not what a gamma
-    /// table needs. For that, see `lutGains`.
-    static func channelGains(
-        kelvin: Double,
-        dim: Double,
-        darkroom: Bool,
-        darkroomMix: Double = 0.0,
-        primaries: DisplayPrimaries,
-        useBradford: Bool
-    ) -> RGBGains {
-        PrimaryOpticalCache.optics(for: primaries).gains(
-            kelvin: kelvin, dim: dim, darkroomMix: darkroom ? 1.0 : darkroomMix, useBradford: useBradford, gamma: 1
-        )
-    }
-
     /// What to scale a display's gamma table by. The table holds encoded values, so a linear Bradford gain is encoded
     /// first (`pow(gain, 1 / gamma)`); written as it is, the panel's own gamma would apply it twice over and 2700 K
-    /// would come out near 1600 K. The legacy gains are encoded already, and `dim` scales the table directly, as it
-    /// always has.
+    /// would come out near 1600 K. `dim` scales the table directly. `darkroomMix` in `0...1` fades green and blue out to pure red.
     static func lutGains(
         kelvin: Double,
         dim: Double,
-        darkroom: Bool,
         darkroomMix: Double = 0.0,
         primaries: DisplayPrimaries,
-        useBradford: Bool,
         gamma: Double = 2.2
     ) -> RGBGains {
         PrimaryOpticalCache.optics(for: primaries).gains(
-            kelvin: kelvin, dim: dim, darkroomMix: darkroom ? 1.0 : darkroomMix, useBradford: useBradford, gamma: gamma
-        )
-    }
-
-    /// The linear light a display gives off with `lutGains` in its gamma table.
-    static func lightGains(
-        kelvin: Double,
-        dim: Double,
-        darkroom: Bool,
-        darkroomMix: Double = 0.0,
-        primaries: DisplayPrimaries,
-        useBradford: Bool,
-        gamma: Double = 2.2
-    ) -> LightGains {
-        PrimaryOpticalCache.optics(for: primaries).light(
-            kelvin: kelvin, dim: dim, darkroomMix: darkroom ? 1.0 : darkroomMix, useBradford: useBradford, gamma: gamma
+            kelvin: kelvin, dim: dim, darkroomMix: darkroomMix, gamma: gamma
         )
     }
 
@@ -409,19 +372,15 @@ enum ColorScience {
     }
 }
 
-/// Everything about a display profile that doesn't depend on the target, so no loop inverts a matrix or integrates
-/// a spectrum.
+/// Everything about a display profile that doesn't depend on the target, so no loop inverts a matrix.
 final class PrimaryOptics: Sendable {
     let rgbToXYZ: ColorScience.Matrix3x3
     let xyzToRGB: ColorScience.Matrix3x3
     /// Display white, RGB (1, 1, 1).
     let displayWhiteXYZ: ColorScience.Vector3
-    let spectral: SpectralScience.Weights
     /// The Bradford chain as one matrix. Adapting display white W from the 6500 K white S to a Planckian T leaves each
     /// cone at W · T / S. Adapting T from S to W gives the same T · W / S, and that matrix doesn't depend on T.
     private let planckianToRGB: ColorScience.Matrix3x3
-
-    var melanopicWeights: ColorScience.Vector3 { spectral.melanopic }
 
     /// Nil when the primaries don't span a gamut.
     init?(_ primaries: DisplayPrimaries) {
@@ -429,7 +388,6 @@ final class PrimaryOptics: Sendable {
         self.rgbToXYZ = rgbToXYZ
         self.xyzToRGB = xyzToRGB
         displayWhiteXYZ = rgbToXYZ * ColorScience.Vector3(x: 1, y: 1, z: 1)
-        spectral = SpectralScience.integrateWeights(for: primaries, rgbToXYZ: rgbToXYZ)
         planckianToRGB = xyzToRGB * ColorScience.bradfordAdaptation(
             from: ColorScience.planckianXYZ(kelvin: Schedule.dayKelvin),
             to: displayWhiteXYZ
@@ -448,23 +406,14 @@ final class PrimaryOptics: Sendable {
         return RGBGains(r: r / peak, g: g / peak, b: b / peak)
     }
 
-    /// `ColorScience.channelGains` at gamma 1, `ColorScience.lutGains` at the panel's gamma.
-    func gains(kelvin: Double, dim: Double, darkroomMix: Double, useBradford: Bool, gamma: Double) -> RGBGains {
+    /// See `ColorScience.lutGains`.
+    func gains(kelvin: Double, dim: Double, darkroomMix: Double, gamma: Double) -> RGBGains {
         if darkroomMix >= 0.999 {
             return ColorScience.darkroomGains(dim: dim)
         }
         let dim = min(1.0, max(0.0, dim))
-        var gains: RGBGains
-        if useBradford {
-            gains = linearGains(kelvin: kelvin)
-            if gamma != 1 {
-                gains = RGBGains(r: pow(gains.r, 1 / gamma), g: pow(gains.g, 1 / gamma), b: pow(gains.b, 1 / gamma))
-            }
-        } else {
-            let legacy = Temperature.gains(kelvin: kelvin)
-            gains = RGBGains(r: legacy.r, g: legacy.g, b: legacy.b * DisplayEngine.melanopicBlueCut(kelvin: kelvin))
-        }
-        gains = RGBGains(r: gains.r * dim, g: gains.g * dim, b: gains.b * dim)
+        let linear = linearGains(kelvin: kelvin)
+        let gains = RGBGains(r: pow(linear.r, 1 / gamma) * dim, g: pow(linear.g, 1 / gamma) * dim, b: pow(linear.b, 1 / gamma) * dim)
         guard darkroomMix > 0.001 else {
             return gains
         }
@@ -475,22 +424,9 @@ final class PrimaryOptics: Sendable {
             b: gains.b + (red.b - gains.b) * darkroomMix
         )
     }
-
-    /// `ColorScience.lightGains`.
-    func light(kelvin: Double, dim: Double, darkroomMix: Double, useBradford: Bool, gamma: Double) -> LightGains {
-        guard useBradford, darkroomMix <= 0.001 else {
-            return LightGains(lut: gains(
-                kelvin: kelvin, dim: dim, darkroomMix: darkroomMix, useBradford: useBradford, gamma: gamma
-            ), gamma: gamma)
-        }
-        // pow(pow(gain, 1 / gamma) * dim, gamma), without the round trip.
-        let linear = linearGains(kelvin: kelvin)
-        let dimmed = pow(min(1.0, max(0.0, dim)), gamma)
-        return LightGains(r: linear.r * dimmed, g: linear.g * dimmed, b: linear.b * dimmed)
-    }
 }
 
-/// One `PrimaryOptics` per display profile, shared by the kernel on the main thread and the gamma queue.
+/// One `PrimaryOptics` per display profile, shared across threads.
 enum PrimaryOpticalCache {
     private struct Entry {
         let primaries: DisplayPrimaries

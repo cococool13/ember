@@ -76,3 +76,31 @@ final class LicenseController: NSObject, NSWindowDelegate {
         window = nil
     }
 }
+
+/// A heavy word set edge to edge, the way the site's hero sets its rows.
+struct PosterWord: View {
+    var word: String
+    var maxSize: CGFloat = 160
+
+    var body: some View {
+        GeometryReader { proxy in
+            // Letter by letter where Core Text puts them, as on the setup poster,
+            // so the word ends exactly at the trailing edge.
+            let layout = PosterLayout.make(rows: [word], width: proxy.size.width,
+                                           maxHeight: min(maxSize, proxy.size.height) / PosterLayout.lead)
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(layout.letters.enumerated()), id: \.offset) { _, letter in
+                    Text(letter.character)
+                        .font(Theme.poster(layout.fontSize))
+                        .fixedSize()
+                        .frame(width: letter.width, height: layout.rowHeight)
+                        .position(x: letter.x + letter.width / 2, y: proxy.size.height - layout.rowHeight / 2)
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(word.capitalized)
+        .accessibilityAddTraits(.isHeader)
+    }
+}

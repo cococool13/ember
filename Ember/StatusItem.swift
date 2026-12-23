@@ -283,7 +283,6 @@ final class StatusItem: NSObject {
             }
         }
         menu.addItem(.separator())
-        add("Open Ember", #selector(openMain), key: "o")
         add("Settings…", #selector(openPreferences), key: ",")
         add("Check for Updates…", #selector(checkForUpdates))
         menu.addItem(.separator())
@@ -325,10 +324,6 @@ final class StatusItem: NSObject {
 
     @objc private func activate() {
         model.showLicense?()
-    }
-
-    @objc private func openMain() {
-        model.showMainWindow?()
     }
 
     @objc private func openPreferences() {
