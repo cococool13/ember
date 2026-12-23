@@ -65,11 +65,9 @@ extension View {
             .tracking(size >= 14 ? -0.02 * size : -0.01 * size)
     }
 
-    /// Monospaced readings. Times, kelvin, percentages.
+    /// Readings in the system face with level digits. Times, kelvin, percentages.
     func emberReading(_ size: CGFloat = 11) -> some View {
-        font(Theme.mono(size))
-            .tracking(-0.22)
-            .textCase(.uppercase)
+        font(.system(size: size, weight: .medium)).monospacedDigit()
     }
 
     func emberCard(padding: CGFloat = 16) -> some View {
