@@ -13,7 +13,7 @@ struct SleepScheduleView: View {
             }
             Divider().overlay(Theme.steel)
             HStack {
-                Text("Night light").emberLabel(16).foregroundStyle(Theme.white)
+                Text("Night light").font(Theme.body(13)).foregroundStyle(Theme.white)
                 Spacer()
                 Text(strengthDescription).font(Theme.body(11)).foregroundStyle(Theme.smoke)
             }

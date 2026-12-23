@@ -14,7 +14,8 @@ final class EmberWindows: NSObject, NSWindowDelegate {
 
     func showMain() {
         if main == nil {
-            main = window(title: "Ember", size: NSSize(width: 660, height: 556),
+            // Tall enough for all of Your light, fine-tuning included.
+            main = window(title: "Ember", size: NSSize(width: 660, height: 680),
                           toolbar: true, view: MainWindowView().environmentObject(model))
             main?.minSize = NSSize(width: 660, height: 556)
             main?.backgroundColor = NSColor(Theme.coal)
@@ -290,6 +291,9 @@ struct SettingsWindowView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(Theme.coal)
+        .tint(Theme.ember)
         .preferredColorScheme(.dark)
         .onChange(of: showDockIcon) { _, visible in
             NSApp.setActivationPolicy(visible ? .regular : .accessory)

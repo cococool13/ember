@@ -13,7 +13,7 @@ struct SetupView: View {
                 Text("Ember").font(.system(size: step == 0 ? 13 : 20, weight: .bold)).tracking(-0.3)
                     .foregroundStyle(Theme.ashInk)
                 Spacer()
-                Text(step == 0 ? "SETUP" : "\(step + 1) of 3").emberReading(11).foregroundStyle(Theme.ash2)
+                Text(step == 0 ? "Setup" : "\(step + 1) of 3").emberReading(11).foregroundStyle(Theme.ash2)
             }
             if step == 0 {
                 // The one chrome moment in the app.
@@ -24,7 +24,7 @@ struct SetupView: View {
                     .font(Theme.body(13)).foregroundStyle(Theme.ash2)
             } else {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(title).font(Theme.poster(30)).tracking(30 * Theme.posterTracking)
+                    Text(title).font(Theme.poster(30)).tracking(-0.9)
                         .foregroundStyle(Theme.ashInk)
                     Text(subtitle).font(Theme.body(14)).foregroundStyle(Theme.ash2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -35,9 +35,9 @@ struct SetupView: View {
             Spacer(minLength: 0)
             HStack(spacing: 12) {
                 if step > 0 {
-                    Button("Back") { step -= 1 }.buttonStyle(MiniPillStyle())
+                    Button("Back") { step -= 1 }.buttonStyle(SetupButtonStyle(isPrimary: false))
                 } else {
-                    Button("Customize…") { step = 1 }.buttonStyle(MiniPillStyle())
+                    Button("Customize…") { step = 1 }.buttonStyle(SetupButtonStyle(isPrimary: false))
                 }
                 Spacer()
                 Button(step == 0 ? "Use recommended" : (step == 2 ? "Start Ember" : "Continue")) {
@@ -163,11 +163,14 @@ struct SetupView: View {
 }
 
 private struct SetupButtonStyle: ButtonStyle {
+    var isPrimary = true
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size: 13, weight: .medium))
-            .foregroundStyle(Theme.void)
+            .foregroundStyle(isPrimary ? Theme.void : Theme.ash)
             .padding(.horizontal, 20).frame(height: 36)
-            .background(Theme.ash.opacity(configuration.isPressed ? 0.7 : 1), in: Capsule())
+            .background(isPrimary ? Theme.ash : Theme.graphite, in: Capsule())
+            .opacity(configuration.isPressed ? 0.7 : 1)
     }
 }
 

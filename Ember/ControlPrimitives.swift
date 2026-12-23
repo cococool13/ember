@@ -172,7 +172,7 @@ struct ControlSlider: View {
                     .foregroundStyle(isEnabled ? Theme.ashInk : Theme.ash2)
                 Spacer(minLength: 8)
                 Text(reading)
-                    .font(Theme.mono(12))
+                    .font(.system(size: 12).monospacedDigit())
                     .foregroundStyle(isEnabled && value != neutral ? Theme.ashInk : Theme.ash2)
             }
             .accessibilityHidden(true)

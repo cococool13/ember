@@ -142,14 +142,18 @@ struct MenuBarView: View {
         Group {
             if model.needsOnboarding {
                 Button { model.showSetup?() } label: { wide("Finish setup") }
+                    .buttonStyle(PanelButtonStyle(colors: colors, isPrimary: true))
             } else if model.licenseLocked {
                 Button { model.showLicense?() } label: { wide("Activate…") }
+                    .buttonStyle(PanelButtonStyle(colors: colors, isPrimary: true))
             } else if !model.enabled {
                 Button { model.enabled = true } label: { wide("Turn on") }
+                    .buttonStyle(PanelButtonStyle(colors: colors, isPrimary: true))
             } else if model.nightUntil != nil, !model.isPaused {
                 Button { model.endNightNow() } label: { wide("End night light") }
             } else if model.isTimedPause {
                 Button { model.resume() } label: { wide("Resume") }
+                    .buttonStyle(PanelButtonStyle(colors: colors, isPrimary: true))
                     .keyboardShortcut("p", modifiers: .command)
             } else {
                 HStack(spacing: 8) {
@@ -159,14 +163,13 @@ struct MenuBarView: View {
                 }
             }
         }
-        .buttonStyle(.bordered)
-        .controlSize(.large)
+        .buttonStyle(PanelButtonStyle(colors: colors))
     }
 
     private func wide(_ title: String) -> some View {
         Text(title)
             .font(.system(size: 12, weight: .medium))
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 28)
     }
 
     private var footer: some View {
@@ -207,6 +210,21 @@ struct MenuBarView: View {
         .font(.system(size: 12, weight: .medium))
         .foregroundStyle(colors.quiet)
         .frame(minHeight: 20)
+    }
+}
+
+/// The panel's own capsule, in Coal or paper. The system's comes in a cold grey. The one next step is filled with ink.
+private struct PanelButtonStyle: ButtonStyle {
+    var colors: PanelColors
+    var isPrimary = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pill = Capsule(style: .circular)
+        configuration.label
+            .foregroundStyle(isPrimary ? colors.ground : colors.ink)
+            .background(isPrimary ? colors.ink : colors.chosen, in: pill)
+            .contentShape(pill)
+            .opacity(configuration.isPressed ? 0.75 : 1)
     }
 }
 

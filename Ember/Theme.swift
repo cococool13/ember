@@ -48,10 +48,6 @@ enum Theme {
 
     static let posterTracking = -0.052
 
-    static func mono(_ size: CGFloat) -> Font {
-        .system(size: size, design: .monospaced)
-    }
-
     static func body(_ size: CGFloat = 15) -> Font {
         .system(size: size, weight: .regular)
     }
