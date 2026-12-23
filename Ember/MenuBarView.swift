@@ -532,8 +532,8 @@ private extension NightStrength {
     var moon: Double {
         switch self {
         case .gentle: return 0.1
-        case .standard: return 0.5
-        case .deep: return 0.85
+        case .standard: return 0.45
+        case .deep: return 0.72
         }
     }
 }
