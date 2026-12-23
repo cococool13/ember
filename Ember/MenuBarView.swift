@@ -222,7 +222,7 @@ private struct PanelButtonStyle: ButtonStyle {
         let pill = Capsule(style: .circular)
         configuration.label
             .foregroundStyle(isPrimary ? colors.ground : colors.ink)
-            .background(isPrimary ? colors.ink : colors.chosen, in: pill)
+            .background(isPrimary ? colors.ink : colors.line, in: pill)
             .contentShape(pill)
             .opacity(configuration.isPressed ? 0.75 : 1)
     }

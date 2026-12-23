@@ -47,7 +47,8 @@ static float3 env(float3 r) {
 
 // The crescent: ember deepening toward the tips, daylight on the limb.
 static float4 crescent(float3 po, float3 no) {
-    if (po.z <= 0.0 || no.z < 0.2) return float4(0);
+    if (abs(no.z) < 0.2) return float4(0);
+    if (po.z < 0.0) po.x = -po.x; // the back face carries the same mark, as on the site
     float c = cos(TILT), s = sin(TILT);
     float u = po.x * c - po.y * s;
     float v = po.x * s + po.y * c;

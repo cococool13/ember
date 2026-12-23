@@ -19,7 +19,6 @@ struct SetupView: View {
                 // The one chrome moment in the app.
                 LensPoster(rows: ["WARM", "AFTER SUNSET"], label: "Warm after sunset")
                     .frame(height: 168)
-                    .padding(.horizontal, -6)
                 Text("Ember starts with these recommended settings.")
                     .font(Theme.body(13)).foregroundStyle(Theme.ash2)
             } else {
