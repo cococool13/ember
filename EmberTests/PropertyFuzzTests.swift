@@ -519,8 +519,6 @@ private final class FakeDesk: BacklightControl, @unchecked Sendable {
             return true
         }
     }
-
-    func luminance(of _: CGDirectDisplayID) -> Double? { nil }
 }
 
 /// What `DisplayEngine` does: it keeps the last frame, and writes it once more when it is asked to.
