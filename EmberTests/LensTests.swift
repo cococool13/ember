@@ -60,6 +60,30 @@ final class LensTests: XCTestCase {
         XCTAssertEqual(layout.letters.filter { $0.row == 0 }.first?.x ?? -1, 0, accuracy: 0.5)
     }
 
+    /// Behind another window, minimized or hidden, the lens used to go on at 60 frames a second.
+    @MainActor
+    func testLensStopsWhileSetupIsOutOfSight() throws {
+        let suite = "EmberLensTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let setup = SetupController(model: AppModel(defaults: defaults, licenseLocked: false)) {}
+        setup.show()
+        let window = try XCTUnwrap(NSApp.windows.first { $0.delegate === setup })
+        defer { window.close() }
+        window.orderOut(nil)
+        setup.windowDidChangeOcclusionState(Notification(name: NSWindow.didChangeOcclusionStateNotification))
+        XCTAssertFalse(setup.presence.isVisible)
+
+        func cpuSeconds(for seconds: Double) -> Double {
+            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+            return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e9
+        }
+        // Let the letters' springs settle. Running, the lens takes about a fifth of a core.
+        _ = cpuSeconds(for: 1.5)
+        XCTAssertLessThan(cpuSeconds(for: 2) / 2, 0.05)
+    }
+
     /// Setup with its lens, and the header of the license window. Set EMBER_PANEL_PNG to write them.
     @MainActor
     func testWindowsRender() throws {

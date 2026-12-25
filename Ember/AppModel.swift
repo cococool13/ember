@@ -126,6 +126,9 @@ final class AppModel: ObservableObject {
     private var goals: [CGDirectDisplayID: DisplayEngine.Target] = [:]
     private var fadeEnds: TimeInterval = 0
     private var lastLook: Look?
+    /// What the last tick planned.
+    private var lastPlan: LightPlan?
+    private var otherTintsStopped = Date.distantPast
     /// Goes up when a fade starts and with every frame, so it stands still at rest or when the clock is gone.
     private var framesSent = 0
     private var lastPrimaries: [CGDirectDisplayID: DisplayPrimaries]?
@@ -139,6 +142,11 @@ final class AppModel: ObservableObject {
     var writeFrame: (DisplayEngine.Target, [CGDirectDisplayID: DisplayEngine.Target]?) -> Void = AppModel.isRunningTests
         ? { _, _ in }
         : { DisplayEngine.apply($0, perDisplay: $1) }
+    /// Night Shift off and f.lux gone, or two apps tint the screen. True when it quit f.lux.
+    var stopOtherTints: () -> Bool = AppModel.isRunningTests ? { false } : {
+        NightShift.disable()
+        return FluxGuard.quitIfRunning()
+    }
     var retryBrightness: () -> Void = { HardwareBrightnessController.shared.retryRestores() }
     var showNote: (HUDMessage, TimeInterval) -> Void = { CoalHUD.shared.show($0, duration: $1) }
     var terminate: () -> Void = { NSApp.terminate(nil) }
@@ -304,7 +312,9 @@ final class AppModel: ObservableObject {
             self?.tick()
         }
         displayManager.objectWillChange.receive(on: RunLoop.main).sink { _ in forward() }.store(in: &cancellables)
-        ambientSensor.objectWillChange.receive(on: RunLoop.main).sink { _ in forward() }.store(in: &cancellables)
+        ambientSensor.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.roomLightChanged()
+        }.store(in: &cancellables)
         contextMonitor.objectWillChange.receive(on: RunLoop.main).sink { _ in forward() }.store(in: &cancellables)
         hotkeys.onAction = { [weak self] action in
             self?.performHotkey(action)
@@ -629,7 +639,9 @@ final class AppModel: ObservableObject {
         let app = frontmostApp()
         updateSchedule(now: now, frontmost: app)
         guard !screensAsleep, !skipsDisplays else { return }
-        let plan = makePlan(frontmost: app)
+        updateBypass(frontmost: app)
+        let plan = currentPlan
+        lastPlan = plan
         if displayTargets != plan.displays {
             displayTargets = plan.displays
         }
@@ -645,13 +657,28 @@ final class AppModel: ObservableObject {
             fader.release(animated: !woke)
             return
         }
-        if !Self.isRunningTests {
-            NightShift.disable()
-            if FluxGuard.quitIfRunning() {
-                fluxQuit = true
-            }
-        }
+        keepOtherTintsOff()
         show(plan, woke: woke)
+    }
+
+    /// The sensor reports up to once a second. By day the room has no say, and later only where it is darker or brighter than most.
+    private func roomLightChanged() {
+        guard currentPlan == lastPlan else {
+            objectWillChange.send()
+            tick()
+            return
+        }
+        // Nothing announces that Night Shift is on again. Look as often as an evening tick does.
+        if isActive, abs(clock().timeIntervalSince(otherTintsStopped)) >= 4 {
+            keepOtherTintsOff()
+        }
+    }
+
+    private func keepOtherTintsOff() {
+        otherTintsStopped = clock()
+        if stopOtherTints() {
+            fluxQuit = true
+        }
     }
 
     /// Everything that doesn't need a display: the clock, the sun, the app in front and what they call off.
@@ -713,7 +740,7 @@ final class AppModel: ObservableObject {
 
     // MARK: - Plan
 
-    private func makePlan(frontmost app: NSRunningApplication?) -> LightPlan {
+    private func updateBypass(frontmost app: NSRunningApplication?) {
         let displayIDs = displayManager.displays.map(\.id)
         if isSetUp, enabled, colorAppName != nil {
             // Only the displays the app has a window on. When none are known, every display.
@@ -722,7 +749,10 @@ final class AppModel: ObservableObject {
         } else {
             bypassedDisplayIDs = []
         }
-        return LightPlan.make(
+    }
+
+    private var currentPlan: LightPlan {
+        LightPlan.make(
             state: state,
             lux: ambientSensor.lux,
             context: activeContextOverride,
@@ -730,7 +760,7 @@ final class AppModel: ObservableObject {
             dimOffset: manualDimOffset,
             darkroom: darkroomEnabled,
             trueColor: !isActive || peekingTrueColor,
-            displays: Dictionary(uniqueKeysWithValues: displayIDs.map { ($0, bypassedDisplayIDs.contains($0)) })
+            displays: Dictionary(uniqueKeysWithValues: displayManager.displays.map { ($0.id, bypassedDisplayIDs.contains($0.id)) })
         )
     }
 
