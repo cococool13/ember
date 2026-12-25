@@ -139,6 +139,11 @@ final class AppModel: ObservableObject {
     var writeFrame: (DisplayEngine.Target, [CGDirectDisplayID: DisplayEngine.Target]?) -> Void = AppModel.isRunningTests
         ? { _, _ in }
         : { DisplayEngine.apply($0, perDisplay: $1) }
+    /// Night Shift off and f.lux gone, or two apps tint the screen. True when it quit f.lux.
+    var stopOtherTints: () -> Bool = AppModel.isRunningTests ? { false } : {
+        NightShift.disable()
+        return FluxGuard.quitIfRunning()
+    }
     var retryBrightness: () -> Void = { HardwareBrightnessController.shared.retryRestores() }
     var showNote: (HUDMessage, TimeInterval) -> Void = { CoalHUD.shared.show($0, duration: $1) }
     var terminate: () -> Void = { NSApp.terminate(nil) }
@@ -645,11 +650,8 @@ final class AppModel: ObservableObject {
             fader.release(animated: !woke)
             return
         }
-        if !Self.isRunningTests {
-            NightShift.disable()
-            if FluxGuard.quitIfRunning() {
-                fluxQuit = true
-            }
+        if stopOtherTints() {
+            fluxQuit = true
         }
         show(plan, woke: woke)
     }
