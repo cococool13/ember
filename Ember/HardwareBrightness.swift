@@ -130,8 +130,6 @@ protocol BacklightControl: Sendable {
     func brightness(of displayID: CGDirectDisplayID) -> Double?
     /// Whether the control took it, which it can't while it isn't available. Only a reading tells whether the monitor did too.
     func setBrightness(_ level: Double, of displayID: CGDirectDisplayID) -> Bool
-    /// The share of its peak luminance a monitor is at, where macOS knows it.
-    func luminance(of displayID: CGDirectDisplayID) -> Double?
 }
 
 /// Controls nothing. Tests that don't bring a control of their own get this one, so they can't reach a real monitor.
@@ -141,7 +139,6 @@ struct NoBacklight: BacklightControl {
     func isAvailable(on _: CGDirectDisplayID) -> Bool { false }
     func brightness(of _: CGDirectDisplayID) -> Double? { nil }
     func setBrightness(_: Double, of _: CGDirectDisplayID) -> Bool { false }
-    func luminance(of _: CGDirectDisplayID) -> Double? { nil }
 }
 
 /// The brightness control of macOS itself: built-in panels, Apple displays and every monitor with a slider in System
@@ -150,20 +147,16 @@ final class SystemBacklight: BacklightControl, @unchecked Sendable {
     private typealias GetBrightness = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
     private typealias SetBrightness = @convention(c) (CGDirectDisplayID, Float) -> Int32
     private typealias CanChangeBrightness = @convention(c) (CGDirectDisplayID) -> Bool
-    private typealias GetLinearBrightness = @convention(c) (CGDirectDisplayID) -> Double
 
     private let getBrightness: GetBrightness?
     private let setBrightness: SetBrightness?
     private let canChangeBrightness: CanChangeBrightness?
-    private let getLinearBrightness: GetLinearBrightness?
 
     init() {
         let services = dlopen("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices", RTLD_LAZY)
         getBrightness = Self.symbol("DisplayServicesGetBrightness", in: services)
         setBrightness = Self.symbol("DisplayServicesSetBrightness", in: services)
         canChangeBrightness = Self.symbol("DisplayServicesCanChangeBrightness", in: services)
-        let coreDisplay = dlopen("/System/Library/Frameworks/CoreDisplay.framework/CoreDisplay", RTLD_LAZY)
-        getLinearBrightness = Self.symbol("CoreDisplay_Display_GetLinearBrightness", in: coreDisplay)
     }
 
     private static func symbol<T>(_ name: String, in library: UnsafeMutableRawPointer?) -> T? {
@@ -198,11 +191,6 @@ final class SystemBacklight: BacklightControl, @unchecked Sendable {
         // Nothing goes out over DDC. See `supportsDDC`.
         guard let setBrightness, supportsDisplayServices(for: displayID) else { return false }
         return setBrightness(displayID, Float(min(1.0, max(0.0, level)))) == 0
-    }
-
-    func luminance(of displayID: CGDirectDisplayID) -> Double? {
-        guard let linear = getLinearBrightness?(displayID), linear.isFinite, linear >= 0 else { return nil }
-        return min(1.0, linear)
     }
 
     private func supportsDisplayServices(for displayID: CGDirectDisplayID) -> Bool {
@@ -241,8 +229,6 @@ final class HardwareBrightnessController: @unchecked Sendable {
     private struct Backlight {
         /// The user's own brightness, and the last one Ember sent.
         var rebase: UserBrightnessRebase
-        /// What the monitor's own brightness was in luminance. Nil once the user has picked another one.
-        var luminance: Double?
         /// The dim asked for last.
         var dim = 1.0
         /// Ember is done with this one, and `rebase.baseline` is still on its way back to it.
@@ -383,9 +369,7 @@ final class HardwareBrightnessController: @unchecked Sendable {
         }
         guard let known else {
             guard let level = control.brightness(of: displayID) else { return nil }
-            let light = Backlight(
-                rebase: UserBrightnessRebase(baseline: level), luminance: control.luminance(of: displayID), dim: dim
-            )
+            let light = Backlight(rebase: UserBrightnessRebase(baseline: level), dim: dim)
             lock.withLock {
                 backlights[monitor] = light
                 waiting.remove(displayID)
@@ -399,8 +383,8 @@ final class HardwareBrightnessController: @unchecked Sendable {
                 // Somebody has moved the slider, or the monitor is still coming up after a wake. The retries find out which.
                 if let level, light.isUsersOwn(level) { return nil }
                 light.resume(at: level)
-            } else if let level, light.rebase.observe(hardwareBrightness: level, currentDim: known.dim) {
-                light.luminance = nil
+            } else if let level {
+                light.rebase.observe(hardwareBrightness: level, currentDim: known.dim)
             }
             light.dim = dim
             backlights[monitor] = light
@@ -489,7 +473,7 @@ final class HardwareBrightnessController: @unchecked Sendable {
                   let level = control.brightness(of: displayID) else { continue }
             lock.withLock {
                 guard var light = backlights[monitor], !light.isUnrestored, light.isSettled(at: now()) else { return }
-                if light.rebase.observe(hardwareBrightness: level, currentDim: light.dim) { light.luminance = nil }
+                light.rebase.observe(hardwareBrightness: level, currentDim: light.dim)
                 backlights[monitor] = light
             }
         }
