@@ -46,6 +46,80 @@ final class AppModelIntegrationTests: XCTestCase {
         XCTAssertEqual(model.timer?.isValid, true); XCTAssertEqual(model.timer?.fireDate, ten)
     }
 
+    // MARK: - Room light
+
+    /// Ticks are counted by `frontmostApp`, which each one asks once.
+    func testRoomLightTicksOnlyWhenItMovesTheScreen() throws {
+        for (date, phase) in [(at(7, 10), Phase.morning), (at(13), .day), (at(21), .evening), (at(23, 30), .night)] {
+            let model = makeModel()
+            model.wireSubsystems()
+            tick(model, at: date)
+            XCTAssertEqual(model.state.phase, phase)
+            wait(0.05)
+            var ticks = 0, samples = 0
+            model.frontmostApp = { ticks += 1; return nil }
+            for lux in [5.0, 60, 60, 100, 60, 100, 300, 700, 900, 5000, 5000, 5000, 3000, 5000, 100, 0, 0, 0, 0, 0] {
+                let last = model.ambientSensor.lux
+                model.ambientSensor.ingestSample(lux)
+                samples += last == model.ambientSensor.lux ? 0 : 1
+                wait(0.01)
+                let shown = model.displayTargets, ticksBefore = ticks
+                model.tick()
+                XCTAssertEqual(shown, model.displayTargets, "\(phase) at \(lux) lux: a tick had something to bring")
+                ticks = ticksBefore
+            }
+            if phase == .morning || phase == .day {
+                XCTAssertEqual(ticks, 0, "\(phase): the room has no say")
+            } else {
+                XCTAssertGreaterThan(ticks, 0); XCTAssertLessThan(ticks, samples)
+            }
+        }
+    }
+
+    func testNightShiftGoesOffAgainWithoutATick() {
+        let model = makeModel()
+        model.wireSubsystems()
+        tick(model, at: at(13))
+        wait(0.05)
+        var ticks = 0, stops = 0
+        model.frontmostApp = { ticks += 1; return nil }
+        model.stopOtherTints = { stops += 1; return true }
+        func brighten(seconds: Int) {
+            for _ in 0 ..< seconds {
+                time += 1
+                model.ambientSensor.ingestSample((model.ambientSensor.lux ?? 0) + 100)
+                wait(0.01)
+            }
+        }
+        brighten(seconds: 20)
+        XCTAssertEqual(ticks, 0); XCTAssertEqual(stops, 5, "every 4 seconds")
+        XCTAssertTrue(model.fluxQuit)
+        model.enabled = false
+        stops = 0
+        brighten(seconds: 20)
+        XCTAssertEqual(stops, 0, "off, Night Shift is the user's")
+    }
+
+    func testTheEveningBeginsWithTheLightInTheRoomRightThen() throws {
+        let model = makeModel()
+        model.wireSubsystems()
+        model.ambientSensor.ingestSample(900)
+        tick(model, at: at(13))
+        for _ in 0 ..< 20 {
+            model.ambientSensor.ingestSample(5)
+        }
+        wait(0.05)
+        XCTAssertEqual(model.displayTargets[1], .neutral)
+        let evening = try XCTUnwrap(model.timer)
+        time = evening.fireDate
+        evening.fire()
+        XCTAssertEqual(model.state.phase, .evening)
+        let lux = try XCTUnwrap(model.ambientSensor.lux)
+        XCTAssertLessThan(lux, 10)
+        XCTAssertEqual(model.displayTargets[1], AmbientFusion.adjust(target: .init(model.state), phase: .evening, lux: lux))
+        XCTAssertLessThan(try XCTUnwrap(model.displayTargets[1]).dim, 0.9, "a dark room dims at once")
+    }
+
     // MARK: - Color apps
 
     func testAColorAppPausesASingleDisplay() {
