@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SetupView: View {
     @EnvironmentObject private var model: AppModel
+    @ObservedObject var presence = SetupPresence()
     var finish: () -> Void
     var isInstalled = Installation.isInApplications()
     @State private var opensAtLogin = true
@@ -15,7 +16,7 @@ struct SetupView: View {
                     .foregroundStyle(Theme.ashInk)
             }
             // The one chrome moment in the app.
-            LensPoster(rows: ["WARM", "AFTER SUNSET"], label: "Warm after sunset")
+            LensPoster(rows: ["WARM", "AFTER SUNSET"], label: "Warm after sunset", paused: !presence.isVisible)
                 .frame(height: 168)
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 12) {
@@ -76,11 +77,18 @@ private struct SetupButtonStyle: ButtonStyle {
     }
 }
 
+/// Whether any of the setup window is on screen.
+@MainActor
+final class SetupPresence: ObservableObject {
+    @Published var isVisible = true
+}
+
 @MainActor
 final class SetupController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private let model: AppModel
     private let onFinish: () -> Void
+    let presence = SetupPresence()
 
     init(model: AppModel, onFinish: @escaping () -> Void) {
         self.model = model
@@ -93,7 +101,7 @@ final class SetupController: NSObject, NSWindowDelegate {
             window.makeKeyAndOrderFront(nil)
             return
         }
-        let host = NSHostingController(rootView: SetupView { [weak self] in self?.finish() }.environmentObject(model))
+        let host = NSHostingController(rootView: SetupView(presence: presence, finish: { [weak self] in self?.finish() }).environmentObject(model))
         let window = NSWindow(contentViewController: host)
         window.title = "Set up Ember"
         window.styleMask = [.titled, .closable, .fullSizeContentView]
@@ -112,6 +120,11 @@ final class SetupController: NSObject, NSWindowDelegate {
         model.completeSetup()
         window?.close()
         onFinish()
+    }
+
+    func windowDidChangeOcclusionState(_: Notification) {
+        guard let window else { return }
+        presence.isVisible = window.occlusionState.contains(.visible)
     }
 
     func windowWillClose(_: Notification) {

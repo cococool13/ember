@@ -138,13 +138,15 @@ struct PosterLayout: Equatable {
 struct LensPoster: View {
     var rows: [String]
     var label: String
+    /// Nobody can see the window. SwiftUI would go on drawing 60 frames a second behind another one.
+    var paused = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { proxy in
             let size = proxy.size
             let layout = PosterLayout.make(rows: rows, width: size.width, maxHeight: size.height * 0.62)
-            TimelineView(.animation(minimumInterval: 1 / 60, paused: reduceMotion)) { timeline in
+            TimelineView(.animation(minimumInterval: 1 / 60, paused: reduceMotion || paused)) { timeline in
                 let time = reduceMotion ? LensFlight.stillTime : timeline.date.timeIntervalSinceReferenceDate * 0.6
                 frame(layout: layout, size: size, time: time, still: reduceMotion)
             }
