@@ -18,7 +18,7 @@
 	<key>SUFeedURL</key>
 	<string>https://ember.cohencool.workers.dev/appcast.xml</string>
 	<key>SUPublicEDKey</key>
-	<string>YcEA/W80CSdClRzQAxfGYNdDXhVh+G1E9IN+HpouTU8=</string>
+	<string>GBxVlObl+e1ixoruTxaAZdHOvt1UG0yLo5Tj4e35CFo=</string>
 	<key>PostHogHost</key>
 	<string>$(POSTHOG_HOST)</string>
 	<key>PostHogProjectToken</key>

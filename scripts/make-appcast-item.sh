@@ -46,7 +46,7 @@ min_system=$(read_plist LSMinimumSystemVersion)
 cleanup
 trap - EXIT
 
-signed=$("$sign_update" --account ember "$dmg")
+signed=$("$sign_update" --account "${SPARKLE_ACCOUNT:-ed25519}" "$dmg")
 signature=$(printf '%s' "$signed" | sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p')
 [[ -n "$signature" ]] || { echo "error: sign_update gave no signature." >&2; exit 1; }
 length=$(stat -f %z "$dmg")
