@@ -38,6 +38,7 @@
 		6B3171E1EFABE94AA3854415 /* IconTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 511602227DCF6AF7601F6901 /* IconTests.swift */; };
 		6F8EF2AD47F6A0A547B92244 /* ContextAndWeekendTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB5226A40281F2CEF61F21E1 /* ContextAndWeekendTests.swift */; };
 		716C4397795DBCCFFE807E7A /* OpticalAndHardwareTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CAE35547587C569FED267CB /* OpticalAndHardwareTests.swift */; };
+		74179F233CE44683E872A251 /* IdleBenchmarkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110F041E8BE83B94252DED06 /* IdleBenchmarkTests.swift */; };
 		78B9CA4A2393CF8AB9B1E469 /* EmberApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC635EBE2AC3C4079688D51C /* EmberApp.swift */; };
 		7D78F2E708DC62068AC25272 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CCAECECB01C03E7C4363DCA5 /* Assets.xcassets */; };
 		806B09AB638EC9B51F2A4B1D /* Schedule.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23CBE3BA5EB37DB0633A5B6E /* Schedule.swift */; };
@@ -95,6 +96,7 @@
 		059D4B6EB8C888BF7E7A8F88 /* AmbientLightTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AmbientLightTests.swift; sourceTree = "<group>"; };
 		0906923197AB189DCD84B0A0 /* AppModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelTests.swift; sourceTree = "<group>"; };
 		0BD66A22F293D40A5CBB5111 /* PanelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelTests.swift; sourceTree = "<group>"; };
+		110F041E8BE83B94252DED06 /* IdleBenchmarkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IdleBenchmarkTests.swift; sourceTree = "<group>"; };
 		1146318C4ADF0362CB1CD8CD /* PerformanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerformanceTests.swift; sourceTree = "<group>"; };
 		1258AC7844D5B54BCD38C0C6 /* WeekendSchedule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeekendSchedule.swift; sourceTree = "<group>"; };
 		133B8690463D9CBFBF76DCA9 /* ColorApps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColorApps.swift; sourceTree = "<group>"; };
@@ -205,6 +207,7 @@
 				4F7EC050630CF374FADBC0A3 /* FaderTests.swift */,
 				FB33BC60C352742153C28C80 /* HardwareTests.swift */,
 				511602227DCF6AF7601F6901 /* IconTests.swift */,
+				110F041E8BE83B94252DED06 /* IdleBenchmarkTests.swift */,
 				9D4F51ECE327FF983EF4918A /* LensTests.swift */,
 				C3E2644AADB6AAC3C73D8AB1 /* LocationServiceTests.swift */,
 				6CAE35547587C569FED267CB /* OpticalAndHardwareTests.swift */,
@@ -456,6 +459,7 @@
 				517CC5DFD0AED0B9DF0FD428 /* FaderTests.swift in Sources */,
 				0278B9B845F9CF379AA2535F /* HardwareTests.swift in Sources */,
 				6B3171E1EFABE94AA3854415 /* IconTests.swift in Sources */,
+				74179F233CE44683E872A251 /* IdleBenchmarkTests.swift in Sources */,
 				395D63B61D3563C0886CDDC2 /* LensTests.swift in Sources */,
 				DC73C7A1AFA73AC24D415E20 /* LocationServiceTests.swift in Sources */,
 				716C4397795DBCCFFE807E7A /* OpticalAndHardwareTests.swift in Sources */,
@@ -537,7 +541,7 @@
 				CODE_SIGN_ENTITLEMENTS = Ember/Ember.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 13;
+				CURRENT_PROJECT_VERSION = 14;
 				EMBER_BUNDLE_SUFFIX = "";
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -555,7 +559,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.10.0;
+				MARKETING_VERSION = 0.10.1;
 				POSTHOG_HOST = "https://us.i.posthog.com";
 				POSTHOG_PROJECT_TOKEN = phc_tUUmWuYY8EkEmZf5JTeKLxcHGnVTEqHnZ2yY7gL4StKG;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.cohen.ember$(EMBER_BUNDLE_SUFFIX)";
@@ -663,7 +667,7 @@
 				CODE_SIGN_ENTITLEMENTS = Ember/Ember.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 13;
+				CURRENT_PROJECT_VERSION = 14;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				EMBER_BUNDLE_SUFFIX = "";
 				ENABLE_APP_SANDBOX = NO;
@@ -682,7 +686,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.10.0;
+				MARKETING_VERSION = 0.10.1;
 				POSTHOG_HOST = "https://us.i.posthog.com";
 				POSTHOG_PROJECT_TOKEN = phc_tUUmWuYY8EkEmZf5JTeKLxcHGnVTEqHnZ2yY7gL4StKG;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.cohen.ember$(EMBER_BUNDLE_SUFFIX)";

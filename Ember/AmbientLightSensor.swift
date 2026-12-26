@@ -101,7 +101,7 @@ final class AmbientLightSensor: ObservableObject {
         let sample = max(0, rawLux)
         let smoothed = (smoothedLux ?? lux).map { $0 + Self.smoothingAlpha * (sample - $0) } ?? sample
         smoothedLux = smoothed
-        if AppModel.isRunningTests || lux.map({ abs($0 - smoothed) >= 2 }) ?? true {
+        if lux.map({ abs($0 - smoothed) >= 2 }) ?? true {
             lux = smoothed
         }
     }
