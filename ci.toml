@@ -24,6 +24,10 @@ bash scripts/guardrails/check-site-downloads.test.sh
 name = "gitleaks"
 cmd = "ci gitleaks"
 
+[[stages]]
+name = "taste"
+cmd = 'python3 "$HOME/src/mecca/taste-kit/check.py"'
+
 [[nightly_stages]]
 name = "gitleaks-full"
 cmd = "ci gitleaks --full"

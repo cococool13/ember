@@ -77,7 +77,7 @@ if (curve && input && clock && readout && fill && headEl) {
     clock.style.color = color;
     headEl.style.transform = `translateX(${((m / 1440) * 100).toFixed(3)}cqi)`;
     const phase = curve.PHASE_TITLE[s.phase] || s.phase;
-    const line = `${phase} · ${Math.round(s.kelvin)} K · ${Math.round(s.dim * 100)}% brightness`;
+    const line = `${phase}, ${Math.round(s.kelvin)} K, ${Math.round(s.dim * 100)}% brightness`;
     readout.textContent = line;
     input.setAttribute('aria-valuetext', `${text}, ${line}`);
   };

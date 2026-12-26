@@ -354,7 +354,7 @@ final class AppModel: ObservableObject {
     func toggleDarkroom() {
         darkroomEnabled.toggle()
         if darkroomEnabled {
-            CoalHUD.shared.show(HUDMessage(title: "DARKROOM", subtitle: "Pure red · zero green/blue", lit: true))
+            CoalHUD.shared.show(HUDMessage(title: "DARKROOM", subtitle: "Pure red, no green or blue", lit: true))
         } else {
             showNote(HUDMessage(title: "DARKROOM OFF", subtitle: ControlFormat.kelvin(state.kelvin), lit: isActive), 1.4)
         }

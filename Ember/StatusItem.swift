@@ -99,7 +99,7 @@ final class StatusItem: NSObject {
         if !model.enabled {
             tooltip = "Ember is off"
         } else if let name = model.colorAppName {
-            tooltip = "True color · \(name)"
+            tooltip = "True color for \(name)"
         } else if model.isTimedPause {
             tooltip = "Ember paused"
         } else if model.needsOnboarding {
@@ -107,7 +107,7 @@ final class StatusItem: NSObject {
         } else if model.licenseLocked {
             tooltip = "Activate Ember"
         } else {
-            tooltip = "\(model.state.phase.title) · \(model.state.signalLabel)"
+            tooltip = "\(model.state.phase.title), \(model.state.signalLabel)"
         }
         if item.button?.toolTip != tooltip {
             item.button?.toolTip = tooltip
