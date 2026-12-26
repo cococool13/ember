@@ -141,6 +141,15 @@ final class PanelTests: XCTestCase {
         XCTAssertLessThan(sorted[18], 100, "Warm opening should submit the panel in under 100 ms")
     }
 
+    @MainActor
+    func testTooltipReadsAsPlainText() {
+        let model = makeModel()
+        let status = StatusItem(model: model)
+        XCTAssertEqual(status.tooltip, "\(model.state.phase.title), \(model.state.signalLabel)")
+        model.enabled = false
+        XCTAssertEqual(status.tooltip, "Ember is off")
+    }
+
     /// The menu bar mark in every phase, and the panel mark, at 4x.
     @MainActor
     func testMarksRender() throws {
