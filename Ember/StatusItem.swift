@@ -95,25 +95,21 @@ final class StatusItem: NSObject {
             markPhase = phase
             installedMark = true
         }
-        let tooltip: String
-        if !model.enabled {
-            tooltip = "Ember is off"
-        } else if let name = model.colorAppName {
-            tooltip = "True color · \(name)"
-        } else if model.isTimedPause {
-            tooltip = "Ember paused"
-        } else if model.needsOnboarding {
-            tooltip = "Finish setting up Ember"
-        } else if model.licenseLocked {
-            tooltip = "Activate Ember"
-        } else {
-            tooltip = "\(model.state.phase.title) · \(model.state.signalLabel)"
-        }
+        let tooltip = tooltip
         if item.button?.toolTip != tooltip {
             item.button?.toolTip = tooltip
         }
         item.button?.setAccessibilityLabel("Ember")
         item.button?.setAccessibilityValue(tooltip)
+    }
+
+    var tooltip: String {
+        if !model.enabled { return "Ember is off" }
+        if let name = model.colorAppName { return "True color for \(name)" }
+        if model.isTimedPause { return "Ember paused" }
+        if model.needsOnboarding { return "Finish setting up Ember" }
+        if model.licenseLocked { return "Activate Ember" }
+        return "\(model.state.phase.title), \(model.state.signalLabel)"
     }
 
     @objc func toggle(_: Any?) {
