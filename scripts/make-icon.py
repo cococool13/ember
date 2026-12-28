@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Cut the Ember icon from its master at every Mac size, plus the site icons.
 
-The master, `design/icon/ember.png`, is full-bleed art made with ChatGPT image
-generation: the mark as a polished coal in an amber crescent, on a sunset.
+The master, `design/icon/ember.png`, is full-bleed art made with Gemini image
+generation: a glowing ember inside a drop of red glass. The prompt is in
+`brand/logo-v2/PROMPT.md`.
 
     uv run --no-project --with pillow scripts/make-icon.py
 """

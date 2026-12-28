@@ -6,7 +6,7 @@ This replaces every earlier direction for the site and the app: "follows Dockset
 
 **Signature:** the Ember mark as a real chrome object. On the site it is a raymarched chrome lens with the mark's ember crescent inlaid on its face, tumbling over four rows of giant capitals and casting its own shadow on the coal. The crescent is the only warm light on the page. In the app the same lens turns once, on the welcome screen.
 
-**What makes it unmistakably Ember:** cover the word "Ember" and the page still shows a dark disc with one ember crescent, the shape on the menu bar, the icon and the DMG. No competitor's mark is a phase disc, and no other Cohen product (Aftersay's Newsreader on dark red, Waive's Sunlit Clay and gold) uses coal and ash with a single moving ember.
+**What makes it unmistakably Ember:** cover the word "Ember" and the page still shows a dark disc with one ember crescent, the shape on the menu bar. No competitor's mark is a phase disc, and no other Cohen product (Aftersay's Newsreader on dark red, Waive's Sunlit Clay and gold) uses coal and ash with a single moving ember.
 
 ## Palette
 
@@ -41,7 +41,7 @@ The system stack (`system-ui, -apple-system, "SF Pro Display", "Helvetica Neue",
 
 ## Icon
 
-A coal sphere held in a lit amber glass crescent, on a sunset gradient: the menu bar mark as an object. The master is `design/icon/ember.png`, made with ChatGPT image generation (2026-12-23). `scripts/make-icon.py` cuts every size from it. The crescent stays lower right, as in the mark.
+A glowing ember inside a drop of deep red glass, on warm russet brown. The master is `design/icon/ember.png`, made with Gemini image generation (2026-12-27); the prompt is in `brand/logo-v2/PROMPT.md`. `scripts/make-icon.py` cuts every size from it. The menu bar mark, the lens and the site hero keep the crescent.
 
 ## App
 
