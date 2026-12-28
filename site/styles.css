@@ -219,3 +219,5 @@ h2 { font: 700 clamp(32px, 4.2vw, 64px)/0.98 var(--face); letter-spacing: -0.035
 }
 /* After the base footer rule so it wins: 44 px footer links on phones. */
 @media (max-width: 640px), (pointer: coarse) { .footer a { padding-block: 12px; } }
+
+.brew { user-select: all; overflow-wrap: anywhere; }
