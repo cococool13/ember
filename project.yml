@@ -29,7 +29,7 @@ packages:
   LicenseKit:
     url: https://github.com/cococool13/licensing.git
     # 1.1.0 adds "Unlock with email" (6-digit code) to ActivationView; the key stays the fallback.
-    from: 1.1.0
+    from: 1.2.2
 targets:
   Ember:
     type: application

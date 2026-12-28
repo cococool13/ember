@@ -811,7 +811,7 @@
 			repositoryURL = "https://github.com/cococool13/licensing.git";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 1.1.0;
+				minimumVersion = 1.2.2;
 			};
 		};
 		1BED4AB5B15383B97C6D958D /* XCRemoteSwiftPackageReference "mac-dmg" */ = {
