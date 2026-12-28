@@ -15,6 +15,9 @@ settings:
       ENABLE_TESTABILITY: YES
       COMPILATION_CACHE_ENABLE_CACHING: YES
 packages:
+  mac-dmg:
+    url: https://github.com/cococool13/mac-dmg.git
+    from: 1.0.0
   # Updates for the Developer ID build: EdDSA-signed appcast at https://ember.cohencool.workers.dev/appcast.xml. MIT.
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
@@ -35,6 +38,8 @@ targets:
       - Ember
     dependencies:
       - package: LicenseKit
+      - package: mac-dmg
+        product: SelfInstall
       - package: PostHog
       - package: Sparkle
     settings:

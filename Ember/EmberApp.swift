@@ -1,7 +1,16 @@
 import AppKit
+import SelfInstall
 import SwiftUI
 
+/// Installs first: SwiftUI creates the app's delegate and models before `App.init()` runs.
 @main
+enum Main {
+    static func main() {
+        SelfInstall.run()
+        EmberApp.main()
+    }
+}
+
 struct EmberApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 

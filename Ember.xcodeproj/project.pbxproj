@@ -9,7 +9,7 @@
 /* Begin PBXBuildFile section */
 		01ABE97D96C84CB258169AF3 /* ScreenRenderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FABFDE3CDBDBE7E87F441CA1 /* ScreenRenderTests.swift */; };
 		0278B9B845F9CF379AA2535F /* HardwareTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB33BC60C352742153C28C80 /* HardwareTests.swift */; };
-		08D28716754270B134C2B86D /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = B1BF64E40ACFE37F29814D78 /* Sparkle */; };
+		08D28716754270B134C2B86D /* PostHog in Frameworks */ = {isa = PBXBuildFile; productRef = 31EEA72BCF5F671A6158A047 /* PostHog */; };
 		0A88189C97FFF6ABA8117EA4 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C3A434538941A02FA9EE8B4 /* Theme.swift */; };
 		0B454DB03E5AE3D0E84B7883 /* PerformanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1146318C4ADF0362CB1CD8CD /* PerformanceTests.swift */; };
 		0BD77B5E441B2A5EF34A037A /* LicenseKit in Frameworks */ = {isa = PBXBuildFile; productRef = 87F65F9CF7A74115C8B5E45A /* LicenseKit */; };
@@ -29,7 +29,7 @@
 		365F1E4EFD54E6B49002E7EC /* AmbientLightSensor.swift in Sources */ = {isa = PBXBuildFile; fileRef = D36753A7B94F9B687E68963E /* AmbientLightSensor.swift */; };
 		395D63B61D3563C0886CDDC2 /* LensTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D4F51ECE327FF983EF4918A /* LensTests.swift */; };
 		3E97FD84B1A13A17C4B89445 /* ColorScience.swift in Sources */ = {isa = PBXBuildFile; fileRef = C40145203E88BCB434A93106 /* ColorScience.swift */; };
-		3F6CB064F2B0AA442F8E769B /* PostHog in Frameworks */ = {isa = PBXBuildFile; productRef = 31EEA72BCF5F671A6158A047 /* PostHog */; };
+		3F6CB064F2B0AA442F8E769B /* SelfInstall in Frameworks */ = {isa = PBXBuildFile; productRef = CAEA67D827AF5E04C48788DC /* SelfInstall */; };
 		517CC5DFD0AED0B9DF0FD428 /* FaderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F7EC050630CF374FADBC0A3 /* FaderTests.swift */; };
 		52DBE61C71523905DC2FC42D /* DayDial.swift in Sources */ = {isa = PBXBuildFile; fileRef = D279F5A818C128CB3DB8EED6 /* DayDial.swift */; };
 		570FA4B23EC19843FF5EDDEB /* AppModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0906923197AB189DCD84B0A0 /* AppModelTests.swift */; };
@@ -49,6 +49,7 @@
 		9FC0D2E39705A60FB2F07825 /* AnalyticsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30DD810B25916D7765EC8931 /* AnalyticsTests.swift */; };
 		A01C5A37131AE9BB90CFF385 /* SetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2109C27E486EF90CCCA3B4E9 /* SetupView.swift */; };
 		A0A394D9BECECF929426FF9B /* SettingsWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 311FED5551CC670E987BF786 /* SettingsWindow.swift */; };
+		A26BE48BAD24D1DB367EAF18 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = B1BF64E40ACFE37F29814D78 /* Sparkle */; };
 		A4A81553263E6080363D5189 /* HardwareBrightness.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18B80BAE61FD3DC308587788 /* HardwareBrightness.swift */; };
 		A5E38243C26B8AE4DD55810D /* ScheduleDeadlineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35DB9C16841FF4BEFF2DBDC1 /* ScheduleDeadlineTests.swift */; };
 		A753EB29709560BD6A3C48B7 /* AmbientLightTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 059D4B6EB8C888BF7E7A8F88 /* AmbientLightTests.swift */; };
@@ -167,8 +168,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				0BD77B5E441B2A5EF34A037A /* LicenseKit in Frameworks */,
-				3F6CB064F2B0AA442F8E769B /* PostHog in Frameworks */,
-				08D28716754270B134C2B86D /* Sparkle in Frameworks */,
+				3F6CB064F2B0AA442F8E769B /* SelfInstall in Frameworks */,
+				08D28716754270B134C2B86D /* PostHog in Frameworks */,
+				A26BE48BAD24D1DB367EAF18 /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -298,6 +300,7 @@
 			name = Ember;
 			packageProductDependencies = (
 				87F65F9CF7A74115C8B5E45A /* LicenseKit */,
+				CAEA67D827AF5E04C48788DC /* SelfInstall */,
 				31EEA72BCF5F671A6158A047 /* PostHog */,
 				B1BF64E40ACFE37F29814D78 /* Sparkle */,
 			);
@@ -376,6 +379,7 @@
 				11CC838DC06FE61639C82947 /* XCRemoteSwiftPackageReference "licensing" */,
 				4002446F1D240F2A2C4425D7 /* XCRemoteSwiftPackageReference "posthog-ios" */,
 				3FAA780A337D0D77C4647667 /* XCRemoteSwiftPackageReference "Sparkle" */,
+				1BED4AB5B15383B97C6D958D /* XCRemoteSwiftPackageReference "mac-dmg" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 233CA52765D6C49205F221FF /* Products */;
@@ -810,6 +814,14 @@
 				minimumVersion = 1.1.0;
 			};
 		};
+		1BED4AB5B15383B97C6D958D /* XCRemoteSwiftPackageReference "mac-dmg" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/cococool13/mac-dmg.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.0.0;
+			};
+		};
 		3FAA780A337D0D77C4647667 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/sparkle-project/Sparkle";
@@ -843,6 +855,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 3FAA780A337D0D77C4647667 /* XCRemoteSwiftPackageReference "Sparkle" */;
 			productName = Sparkle;
+		};
+		CAEA67D827AF5E04C48788DC /* SelfInstall */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 1BED4AB5B15383B97C6D958D /* XCRemoteSwiftPackageReference "mac-dmg" */;
+			productName = SelfInstall;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

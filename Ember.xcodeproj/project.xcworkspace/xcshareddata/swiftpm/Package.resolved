@@ -1,5 +1,5 @@
 {
-  "originHash" : "abdd5a42ab4d520110618b753d4a01ba2326e5b4018a226320fb24a7819355e5",
+  "originHash" : "7a1aec250fd8a8a11ecd4f150072e7f1663dbca93917621de27a9f7f8516b0e7",
   "pins" : [
     {
       "identity" : "licensing",
@@ -8,6 +8,15 @@
       "state" : {
         "revision" : "9d59fc220af7437a751b1c098bcccf6d755c7d36",
         "version" : "1.1.0"
+      }
+    },
+    {
+      "identity" : "mac-dmg",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/cococool13/mac-dmg.git",
+      "state" : {
+        "revision" : "366a1dfb2173c763438bc637181c06adaa7eaf6b",
+        "version" : "1.0.0"
       }
     },
     {
