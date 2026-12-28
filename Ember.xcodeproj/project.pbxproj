@@ -819,7 +819,7 @@
 			repositoryURL = "https://github.com/cococool13/mac-dmg.git";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 1.0.0;
+				minimumVersion = 1.1.0;
 			};
 		};
 		3FAA780A337D0D77C4647667 /* XCRemoteSwiftPackageReference "Sparkle" */ = {

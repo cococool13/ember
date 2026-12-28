@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/cococool13/mac-dmg.git",
       "state" : {
-        "revision" : "366a1dfb2173c763438bc637181c06adaa7eaf6b",
-        "version" : "1.0.0"
+        "revision" : "cf82398b07ff36985b9186ae2cc7c37852722dd8",
+        "version" : "1.1.0"
       }
     },
     {

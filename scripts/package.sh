@@ -94,7 +94,7 @@ PYTHON
 
 mkdir -p dist
 dmg="$PWD/dist/Ember-$version.dmg"
-mac-dmg "$app" "$dmg"
+mac-dmg "$app" "$dmg" --art scripts/dmg-art.jpg
 codesign --force --sign "$identity" --timestamp "$dmg"
 
 if (( skip_notarize )); then

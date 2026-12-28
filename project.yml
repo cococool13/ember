@@ -17,7 +17,7 @@ settings:
 packages:
   mac-dmg:
     url: https://github.com/cococool13/mac-dmg.git
-    from: 1.0.0
+    from: 1.1.0
   # Updates for the Developer ID build: EdDSA-signed appcast at https://ember.cohencool.workers.dev/appcast.xml. MIT.
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
