@@ -4,13 +4,14 @@ import SwiftUI
 import XCTest
 
 final class PanelTests: XCTestCase {
+    @MainActor
     func testMenuBarClickDismisses() {
-        XCTAssertEqual(StatusToggle.decide(panelOpen: false, leaving: false, sameEvent: false), .open)
-        XCTAssertEqual(StatusToggle.decide(panelOpen: true, leaving: false, sameEvent: false), .close)
-        // The click that closes is delivered again as the button action.
-        XCTAssertEqual(StatusToggle.decide(panelOpen: true, leaving: true, sameEvent: true), .ignore)
-        // A later click during the close animation reopens.
-        XCTAssertEqual(StatusToggle.decide(panelOpen: true, leaving: true, sameEvent: false), .reverse)
+        let status = StatusItem(model: makeModel())
+        // The third comes while the panel is still on its way out.
+        for isOpen in [true, false, true, false] {
+            status.toggle(nil)
+            XCTAssertEqual(status.isOpen, isOpen)
+        }
     }
 
     @MainActor
@@ -23,6 +24,34 @@ final class PanelTests: XCTestCase {
         let model = AppModel(defaults: defaults, licenseLocked: false)
         defaults.removePersistentDomain(forName: suite)
         return model
+    }
+
+    /// Every scroll in every app would wake Ember.
+    @MainActor
+    func testScrollingIsOnlyHeardWhileThePointerIsOnTheIcon() {
+        let status = StatusItem(model: makeModel())
+        XCTAssertFalse(status.isListeningForScroll)
+        status.listenForScroll(true)
+        XCTAssertTrue(status.isListeningForScroll)
+        status.listenForScroll(false)
+        XCTAssertFalse(status.isListeningForScroll)
+        let hover = HoverWindow { _ in }
+        XCTAssertTrue(hover.ignoresMouseEvents, "clicks belong to the icon")
+        XCTAssertFalse(hover.canBecomeKey)
+    }
+
+    /// The title bar lies over the content. Counted twice, it leaves an empty strip at the bottom.
+    @MainActor
+    func testWindowsAreAsTallAsWhatIsInThem() throws {
+        let model = makeModel()
+        SettingsWindow(model: model).show()
+        SetupController(model: model) {}.show()
+        RunLoop.main.run(until: Date() + 0.5)
+        for (title, size) in [("Ember Settings", SettingsRoot.size(.light)), ("Set up Ember", SetupView.size)] {
+            let window = try XCTUnwrap(NSApp.windows.first { $0.title == title && $0.isVisible })
+            XCTAssertEqual(window.frame.size, size, title)
+            window.close()
+        }
     }
 
     @MainActor

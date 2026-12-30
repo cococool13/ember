@@ -2,8 +2,8 @@
 """Refuse a site deploy that would publish a stray installer or a broken Sparkle feed.
 
 site/appcast.xml must exist: Sparkle clients read it, and a deploy without it removes the live feed.
-Allowed under site/downloads: Ember.dmg, and the <version>/Ember.dmg files the feed's enclosures
-point at (each must exist and match the feed's length).
+Allowed under site/downloads: Ember.dmg, and the files the feed's enclosures point at: <version>/Ember.dmg
+and the deltas next to it (each must exist and match the feed's length).
 """
 import pathlib
 import sys
@@ -19,8 +19,9 @@ if not appcast.is_file():
     problems.append('site/appcast.xml is missing; copy dist/appcast.xml from scripts/make-appcast-item.sh')
 else:
     try:
-        enclosures = ET.parse(appcast).getroot().findall('./channel/item/enclosure')
-        if not enclosures:
+        root = ET.parse(appcast).getroot()
+        enclosures = root.findall('./channel/item//enclosure')
+        if not root.findall('./channel/item/enclosure'):
             problems.append('appcast.xml has no channel/item/enclosure, so Sparkle sees no update')
     except ET.ParseError as error:
         problems.append(f'appcast.xml is not valid XML: {error}')

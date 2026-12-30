@@ -150,10 +150,16 @@ enum Schedule {
     static let eveningCutMinutes = 40
     static let minimumEveningRamp = 90
 
+    /// How far a ramp moves between two updates. A step of dim is then half a percent, about one code of an 8-bit panel.
+    static let rampStep = 2.0
+    /// And never more often than this: a morning is over in minutes.
+    static let shortestRampSeconds: TimeInterval = 4
+
+    /// When the light has something new to show: at the next step of a ramp, or when the next part of the day begins.
     /// Re-evaluate at midnight for the next solar plan and at a DST change
     /// before using another wall-clock deadline.
     static func nextUpdate(after now: Date, plan: DayPlan, active: Bool,
-                           pausedUntil: Date?, calendar: Calendar = .current) -> Date?
+                           pausedUntil: Date?, curve: LightCurve = .standard, calendar: Calendar = .current) -> Date?
     {
         if !active {
             return pausedUntil
@@ -171,13 +177,33 @@ enum Schedule {
         }
         let seconds: TimeInterval
         if elapsed < plan.settleEndMinutes || (elapsed >= plan.eveningStartMinutes && elapsed < plan.awakeMinutes) {
-            seconds = 4
+            seconds = max(shortestRampSeconds, secondsToNextStep(from: elapsed, plan: plan, curve: curve))
         } else if elapsed < plan.eveningStartMinutes {
             seconds = (plan.eveningStartMinutes - elapsed) * 60
         } else {
             seconds = (1440 - elapsed) * 60
         }
         return max(soonest, min(deadline, now.addingTimeInterval(seconds)))
+    }
+
+    /// Every stretch between two of the plan's marks only goes one way, so the step is found by halving.
+    private static func secondsToNextStep(from elapsed: Double, plan: DayPlan, curve: LightCurve) -> TimeInterval {
+        let marks = [plan.morningEndMinutes, plan.settleEndMinutes, plan.eveningStartMinutes, plan.duskEndMinutes, plan.awakeMinutes]
+        let end = marks.filter { $0 > elapsed }.min() ?? plan.awakeMinutes
+        let from = DisplayEngine.Target(state(elapsed: elapsed, plan: plan, curve: curve))
+        func isStep(_ minutes: Double) -> Bool {
+            DisplayEngine.Target(state(elapsed: minutes, plan: plan, curve: curve)).distance(to: from) >= rampStep
+        }
+        var before = elapsed, after = end
+        while after - before > 1.0 / 60 {
+            let middle = (before + after) / 2
+            if isStep(middle) {
+                after = middle
+            } else {
+                before = middle
+            }
+        }
+        return (after - elapsed) * 60
     }
 
     static func nextWake(after now: Date, wake: ClockTime, calendar: Calendar = .current) -> Date? {

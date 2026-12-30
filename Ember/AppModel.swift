@@ -87,7 +87,6 @@ final class AppModel: ObservableObject {
     /// Light set by hand, until the next part of the day.
     @Published private(set) var hold: LightHold?
     @Published private(set) var activeContextOverride: ContextOverride = .none
-    @Published private(set) var windDownMinutesRemaining: Int?
 
     /// Apps with a light of their own. The built-in photo and design apps are only here when somebody changed them.
     @Published private(set) var exceptions: [AppException]
@@ -165,7 +164,8 @@ final class AppModel: ObservableObject {
     private var lastLook: Look?
     /// What the last tick planned.
     private var lastPlan: LightPlan?
-    private var otherTintsStopped = Date.distantPast
+    /// Night Shift and f.lux were seen off. Both are announced when they come back.
+    private var otherTintsAreOff = false
     /// Goes up when a fade starts and with every frame, so it stands still at rest or when the clock is gone.
     private var framesSent = 0
     private var lastPrimaries: [CGDirectDisplayID: DisplayPrimaries]?
@@ -332,9 +332,10 @@ final class AppModel: ObservableObject {
         ) { [weak self] notification in
             let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             guard let id = app?.bundleIdentifier, FluxGuard.bundleIDs.contains(id) else { return }
-            Task { @MainActor in self?.tick() }
+            Task { @MainActor in self?.otherTintCameBack() }
         }
         observers.append(launchObserver)
+        NightShift.whenTurnedOn { [weak self] in self?.otherTintCameBack() }
         observe(NotificationCenter.default, NSApplication.didChangeScreenParametersNotification) { [weak self] in
             self?.screenParametersChanged()
         }
@@ -356,9 +357,10 @@ final class AppModel: ObservableObject {
             .store(in: &cancellables)
         displayManager.refreshDisplays()
         lastPanels = panels
-        ambientSensor.start()
-        contextMonitor.start()
         wireSubsystems()
+        // Once, to know whether there is a sensor. `followRoom` takes it from there.
+        ambientSensor.start()
+        followRoom()
     }
 
     func wireSubsystems() {
@@ -512,6 +514,7 @@ final class AppModel: ObservableObject {
         if !Self.isRunningTests {
             HardwareBrightnessController.shared.noteUserChanges()
             ambientSensor.stop()
+            contextMonitor.stop()
         }
     }
 
@@ -519,8 +522,8 @@ final class AppModel: ObservableObject {
         screensAsleep = false
         screenWoke = true
         retryBrightness()
+        otherTintsAreOff = false
         if !Self.isRunningTests {
-            ambientSensor.start()
             location.refresh()
             // A monitor is without its brightness control for a moment now, and macOS doesn't always say when it is back.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
@@ -760,6 +763,7 @@ final class AppModel: ObservableObject {
             return
         }
         guard isActive else {
+            otherTintsAreOff = false
             leavePlan()
             fader.release(animated: !woke, seconds: fadeSpeed.seconds(for: .standard))
             return
@@ -770,19 +774,37 @@ final class AppModel: ObservableObject {
 
     /// The sensor reports up to once a second. By day the room has no say, and later only where it is darker or brighter than most.
     private func roomLightChanged() {
-        guard currentPlan == lastPlan else {
-            objectWillChange.send()
-            tick()
-            return
+        guard currentPlan != lastPlan else { return }
+        objectWillChange.send()
+        tick()
+    }
+
+    /// The room, the camera and video only change the light after dark. The rest of the day nobody listens to them.
+    private func followRoom() {
+        let isDark = enabled && isSetUp && !isTimedPause && (state.phase == .evening || state.phase == .night)
+        if isDark, usesRoomLight {
+            ambientSensor.start()
+        } else {
+            ambientSensor.stop()
         }
-        // Nothing announces that Night Shift is on again. Look as often as an evening tick does.
-        if isActive, abs(clock().timeIntervalSince(otherTintsStopped)) >= 4 {
+        if isDark, lightensForCamera || lightensForVideo {
+            contextMonitor.start()
+        } else {
+            contextMonitor.stop()
+        }
+    }
+
+    /// Night Shift was turned on or f.lux was opened. While Ember is off or paused that is the user's business.
+    func otherTintCameBack() {
+        otherTintsAreOff = false
+        if isActive, !screensAsleep, !quitting {
             keepOtherTintsOff()
         }
     }
 
     private func keepOtherTintsOff() {
-        otherTintsStopped = clock()
+        guard !otherTintsAreOff else { return }
+        otherTintsAreOff = true
         if stopOtherTints() {
             fluxQuit = true
         }
@@ -832,6 +854,9 @@ final class AppModel: ObservableObject {
         if let hold, hold.phase != nextState.phase {
             self.hold = nil
         }
+        if !screensAsleep {
+            followRoom()
+        }
         let nextOverride = ContextMonitor.resolveOverride(
             cameraActive: lightensForCamera && contextMonitor.isCameraActive,
             cinemaApp: lightensForVideo ? contextMonitor.activeCinemaApp : nil,
@@ -842,14 +867,6 @@ final class AppModel: ObservableObject {
         }
         if preview != nil, !ownsScreen {
             preview = nil
-        }
-        let elapsed = Schedule.minutesBetween(
-            Schedule.wrap(Double(nextState.plan.wake.minutes)),
-            Schedule.wrap(Schedule.minutes(in: now, calendar: .current))
-        )
-        let nextWindDown = WindDownCue.minutesBeforeBed(elapsed: elapsed, plan: nextState.plan)
-        if windDownMinutesRemaining != nextWindDown {
-            windDownMinutesRemaining = nextWindDown
         }
     }
 
@@ -1073,7 +1090,7 @@ final class AppModel: ObservableObject {
     }()
 
     private func retuneTimer(now: Date, plan: LightPlan) {
-        let scheduled = Schedule.nextUpdate(after: now, plan: state.plan, active: isActive, pausedUntil: pausedUntil)
+        let scheduled = Schedule.nextUpdate(after: now, plan: state.plan, active: isActive, pausedUntil: pausedUntil, curve: curve)
         // Nobody says when a window opens, moves or closes. While there is a tint to keep off a color app, its windows are looked up.
         let hasTint = !DisplayEngine.isNeutral(plan.base)
         let looksForWindows = hasTint && !bypassedDisplayIDs.isEmpty || !warmthAppDisplayIDs.isEmpty && displayManager.displays.count > 1
@@ -1094,7 +1111,8 @@ final class AppModel: ObservableObject {
                 self?.tick()
             }
         }
-        update.tolerance = min(0.8, next.timeIntervalSince(now) / 5)
+        // The schedule can wait for whatever else wakes the Mac. A pause ends, and a fade goes on, on time.
+        update.tolerance = min(next == scheduled && next != pausedUntil ? 5 : 0.8, next.timeIntervalSince(now) / 5)
         RunLoop.main.add(update, forMode: .common)
         timer = update
     }

@@ -55,7 +55,7 @@ The system stack (`system-ui, -apple-system, "SF Pro Display", "Helvetica Neue",
 - **Below the hero,** each section a different kind of thing:
   1. **See your screen at any hour** (`#curve`, Coal): one fitted clock readout inked live in Ember's real white for that minute (`site/curve.js`, the playground's port of the app curve), over a full-width band of the day's whites with a range input. Drag or use the arrow keys; the readout says phase, kelvin and brightness. Sample day: Brunswick, GA, Standard night.
   2. **Pick your night strength** (Coal): Gentle, Standard and Deep as three giant edge-to-edge rows, each filled with that night's real white, kelvin and dim in small type.
-  3. **Stays out of your way** (Coal raised): the real panel render (`assets/panel.png`, the night state in dark, drawn at 3x with `ImageRenderer`) beside a ruled ledger: Pause, True color apps, f.lux and Night Shift, The shade, Location.
+  3. **Stays out of your way** (Coal raised): the real panel render (`assets/panel.webp`, the night state in dark, drawn at 3x with `ImageRenderer`) beside a ruled ledger: Pause, True color apps, f.lux and Night Shift, The shade, Location.
   4. **$9 once** (`#get`, Ash, inverted): "$9 ONCE" fitted margin to margin in Coal with the app icon beside it, buy and download buttons, the facts line and disclaimer; install steps appear after Download.
   5. **Questions** (`#faq`) then the footer with the mark, back on Coal.
 - Imagery: only the app icon is generated. Every other section shows the product's own light. The OG card is a render of the hero itself (`assets/og.png`), which is the honest picture of the page.

@@ -27,14 +27,3 @@ struct WeekendSchedule: Codable, Equatable, Sendable {
         return (wake, bed)
     }
 }
-
-enum WindDownCue {
-    /// Returns remaining minutes before bedtime when `0 < awake - elapsed <= 30`, else `nil`.
-    static func minutesBeforeBed(elapsed: Double, plan: DayPlan) -> Int? {
-        guard !plan.tooShort else { return nil }
-        let remaining = plan.awakeMinutes - elapsed
-        guard remaining > 1e-9, remaining <= 30 else { return nil }
-        let minutes = Schedule.remainingMinutes(remaining)
-        return minutes > 0 ? minutes : nil
-    }
-}
