@@ -1,5 +1,6 @@
 import AppKit
 @testable import Ember
+import LicenseKit
 import SwiftUI
 import XCTest
 
@@ -8,7 +9,6 @@ import XCTest
 @MainActor
 final class ScreenRenderTests: XCTestCase {
     private let looks = [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)]
-    private let panelSize = NSSize(width: 340, height: 365)
     private let controls = ["AXButton", "AXCheckBox", "AXSlider", "AXTextField", "AXPopUpButton", "AXMenuButton", "AXRadioButton", "AXLink"]
 
     override func tearDown() async throws {
@@ -18,89 +18,129 @@ final class ScreenRenderTests: XCTestCase {
 
     // MARK: - Panel
 
-    func testThePanelKeepsItsSizeInEveryState() throws {
-        XCTAssertEqual(NSSize(width: Theme.panelWidth, height: Theme.panelHeight), panelSize)
+    /// Solid to its edges, whatever is on the desktop behind it, and the same size in every state.
+    func testThePanelInEveryState() throws {
         for (look, appearance) in looks {
             for state in panelStates() {
-                let view = MenuBarView(clockOverride: state.now).environmentObject(state.model)
-                XCTAssertEqual(NSHostingView(rootView: view).fittingSize, panelSize, "\(state.name), \(look)")
-                let picture = try Stage(view, size: panelSize, appearance: appearance).picture("cue-\(state.name)-\(look)")
-                XCTAssertEqual(picture.size, panelSize, "\(state.name), \(look)")
+                let view = MenuBarView().environmentObject(state.model)
+                XCTAssertEqual(NSHostingView(rootView: view).fittingSize, ShadePanel.size, "\(state.name)")
+                let picture = try Stage(view, size: ShadePanel.size, appearance: appearance).picture("panel-\(state.name)-\(look)", scale: 2)
                 XCTAssertFalse(picture.isFlat, "\(state.name), \(look)")
-            }
-        }
-    }
-
-    /// Nothing of the desktop behind the panel shows through and takes contrast away from its text.
-    func testThePanelIsSolid() throws {
-        for (look, appearance) in looks {
-            let ground = RGB(look == "dark" ? PanelColors.dark.ground : PanelColors.light.ground)
-            let picture = try Stage(MenuBarView().environmentObject(makeModel()), size: panelSize, appearance: appearance).picture()
-            for point in [CGPoint(x: 8, y: 180), CGPoint(x: 332, y: 180), CGPoint(x: 170, y: 358)] {
-                XCTAssertLessThan(picture.color(at: point).distance(to: ground), 0.01, "\(look) at \(point)")
+                for x in [3, ShadePanel.size.width - 3] {
+                    for y in [40, ShadePanel.size.height / 2, ShadePanel.size.height - 40] {
+                        XCTAssertEqual(picture.alpha(at: CGPoint(x: x, y: y)), 1, "\(state.name), \(look)")
+                    }
+                }
             }
         }
     }
 
     func testThePanelSaysWhatTheScreenShows() {
-        let night = cue(hour: 23)
-        XCTAssertEqual([night.headline, night.light, night.detail], ["Night", "1,800 K", "Morning at 7:00 AM"])
-        XCTAssertTrue(night.isWarm)
-        XCTAssertNil(night.lockReason)
+        let night = reading(hour: 23)
+        XCTAssertEqual([night.headline, night.detail], ["Night", "Until 7:00 AM"])
+        XCTAssertEqual(night.kelvin, 1800)
+        XCTAssertEqual(night.action, .pause)
+        XCTAssertFalse(night.isLocked)
 
-        // Without a tint there is nothing to turn red. An offset is a tint, by day as well.
-        let red = cue(hour: 23) { $0.darkroomEnabled = true }
-        XCTAssertEqual([red.headline, red.light], ["Darkroom", "Pure red"])
-        let noon = cue(hour: 12) { $0.darkroomEnabled = true }
-        XCTAssertEqual([noon.headline, noon.light], ["Daylight", "6,500 K"])
-        XCTAssertTrue(noon.detail.hasPrefix("Darkroom starts at"), noon.detail)
-        let redNoon = cue(hour: 12) { $0.darkroomEnabled = true; $0.setNudge(kelvin: -200) }
-        XCTAssertEqual([redNoon.headline, redNoon.light], ["Darkroom", "Pure red"])
+        let held = reading(hour: 23) { $0.setHold(kelvin: 2400) }
+        XCTAssertEqual([held.headline, held.detail], ["Held", "Until 7:00 AM"])
+        XCTAssertEqual([held.kelvin, held.scheduledKelvin], [2400, 1800])
+        XCTAssertTrue(held.isHeld)
 
-        let peek = cue(hour: 23) { $0.setPeekingTrueColor(true) }
-        XCTAssertEqual([peek.headline, peek.light], ["True color", "6,500 K"])
-        XCTAssertFalse(peek.isWarm)
+        // The screen is back to its own white, and the shade waits where the light will return.
+        let paused = reading(hour: 23) { $0.pause(hours: 1) }
+        XCTAssertTrue(paused.isLocked)
+        XCTAssertEqual([paused.kelvin, paused.scheduledKelvin], [6500, 1800])
+
+        // Without a tint there is nothing to turn red.
+        XCTAssertEqual(reading(hour: 23) { $0.darkroomEnabled = true }.headline, "Darkroom")
+        XCTAssertEqual(reading(hour: 12) { $0.darkroomEnabled = true }.headline, "Daylight")
+        XCTAssertEqual(reading(hour: 12) { $0.darkroomEnabled = true; $0.setHold(kelvin: 3000) }.headline, "Darkroom")
+
+        let peek = reading(hour: 23) { $0.setPeekingTrueColor(true) }
+        XCTAssertEqual([peek.headline, "\(peek.kelvin)"], ["True color", "6500.0"])
+        XCTAssertTrue(peek.isLocked)
+        XCTAssertEqual(reading(hour: 8) { $0.bed = ClockTime(hour: 7, minute: 30) }.detail, "Check your wake and bed times")
+        XCTAssertEqual(reading(hour: 20) { _ = $0.nightNow(now: self.time) }.action, .endNight)
+        XCTAssertEqual(reading(hour: 23) { $0.scrub(to: 0.4) }.kelvin, 6500, accuracy: 1, "a preview from Settings shows here too")
     }
 
-    /// The line under the dial is the only place for the end of night light, the wind-down and the warning about the times.
-    func testANudgeOnlyTakesTheLineOfTheNextPhase() {
-        func nudge(_ model: AppModel) {
-            model.setNudge(kelvin: -300, dim: -0.05)
+    func testTheOneButtonIsAlwaysTheNextStep() {
+        let cases: [(PanelReading.Action, (AppModel) -> Void)] = [
+            (.pause, { _ in }), (.resume, { $0.pause(hours: 1) }), (.turnOn, { $0.enabled = false }), (.activate, { $0.licenseLocked = true }),
+        ]
+        for (action, change) in cases {
+            let model = makeLiveModel(hour: 21)
+            change(model)
+            model.tick(now: time)
+            XCTAssertEqual(PanelReading(model).action, action)
+            XCTAssertEqual(PanelReading(model).isLocked, action != .pause)
         }
-        let nudged = cue(hour: 23, nudge)
-        XCTAssertEqual([nudged.light, nudged.detail], ["1,500 K", "300 K warmer, 5% dimmer"], "the schedule alone asks for 1,800")
-        XCTAssertTrue(nudged.isNudged)
-
-        let held = cue(hour: 20) { _ = $0.nightNow(now: self.time); nudge($0) }
-        XCTAssertTrue(held.detail.hasPrefix("Night light until"), held.detail)
-        let last = cue(hour: 22, minute: 40, nudge)
-        XCTAssertEqual(last.detail, "Last 20m before bed")
-        let short = cue(hour: 8) { $0.bed = ClockTime(hour: 7, minute: 30); $0.setNudge(kelvin: 400) }
-        XCTAssertEqual(short.detail, "Check your wake and bed times")
+        let model = makeLiveModel(hour: 21)
+        PanelReading.perform(.pause, on: model)
+        XCTAssertTrue(model.isTimedPause)
+        PanelReading.perform(PanelReading(model).action, on: model)
+        XCTAssertFalse(model.isTimedPause)
+        model.pauseLength = .morning
+        PanelReading.perform(.pause, on: model)
+        XCTAssertGreaterThan(try XCTUnwrap(model.pausedUntil).timeIntervalSince(time), 6 * 3600)
     }
 
-    /// `AppModel.showPreview` keeps Darkroom, so the reading does as well.
-    func testAPreviewReadsWhatTheMainDisplayGets() {
-        func preview(_ change: (AppModel) -> Void) -> PanelCue {
-            cue(hour: 12) { model in
-                change(model)
-                model.scrub(to: 1, minute: 23 * 60 + 30)
+    /// The shade goes down with the pointer from wherever it is taken hold of, and down is warmer.
+    func testTheShadeFollowsTheMouse() throws {
+        let model = makeLiveModel(hour: 12)
+        let stage = Stage(MenuBarView().environmentObject(model), size: ShadePanel.size)
+        XCTAssertEqual(PanelReading(model).warmth, 0)
+        try stage.drag(from: CGPoint(x: 90, y: 180), by: 60)
+        let pulled = PanelReading(model)
+        XCTAssertTrue(pulled.isHeld)
+        XCTAssertEqual(pulled.warmth, 60 / ShadePanel.travel, accuracy: 0.02)
+        try stage.drag(from: CGPoint(x: 200, y: 200), by: -30)
+        XCTAssertEqual(PanelReading(model).warmth, 30 / ShadePanel.travel, accuracy: 0.02)
+        // All the way up is the schedule's own daylight again.
+        try stage.drag(from: CGPoint(x: 200, y: 200), by: -60)
+        XCTAssertNil(model.hold)
+    }
+
+    /// Down and right pull the shade down, which is warmer.
+    func testTheShadeFollowsTheArrowKeys() throws {
+        let model = makeLiveModel(hour: 23)
+        let stage = Stage(MenuBarView().environmentObject(model), size: ShadePanel.size)
+        let kelvins = [NSDownArrowFunctionKey, NSRightArrowFunctionKey, NSUpArrowFunctionKey, NSUpArrowFunctionKey, NSLeftArrowFunctionKey].map { arrow in
+            for stop in stage.keyboardStops() {
+                stage.focus(stop)
+                let before = PanelReading(model).kelvin
+                stage.press(arrow)
+                if PanelReading(model).kelvin != before { return PanelReading(model).kelvin }
             }
+            XCTFail("nothing takes the arrow keys")
+            return 0
         }
-        let plain = preview { _ in }
-        XCTAssertEqual([plain.headline, plain.light, plain.detail], ["Night", "1,800 K", "Preview"])
-        XCTAssertEqual(preview { $0.darkroomEnabled = true }.light, "Pure red")
-        let noon = cue(hour: 23) { model in
-            model.darkroomEnabled = true
-            model.scrub(to: DialGeometry.progress(minute: 12 * 60, plan: model.state.plan), minute: 12 * 60)
-        }
-        XCTAssertEqual([noon.headline, noon.light, noon.detail], ["Daylight", "6,500 K", "Preview"], "nothing there to turn red")
+        XCTAssertEqual(kelvins, [1700, 1600, 1700, 1800, 1900])
     }
 
-    /// "The rest stays warm" was there with every display in true color.
+    /// Close to the schedule the handle clicks back onto it, and the hold is over.
+    func testTheWarmthHandle() {
+        let model = makeLiveModel(hour: 23)
+        func handle() -> WarmthHandle { WarmthHandle(model: model, reading: PanelReading(model)) }
+        handle().drag(to: 0.2)
+        XCTAssertEqual(PanelReading(model).warmth, 0.2, accuracy: 1e-9)
+        handle().drag(to: handle().reading.scheduledWarmth + 0.01)
+        XCTAssertNil(model.hold)
+        XCTAssertEqual(PanelReading(model).kelvin, 1800)
+        handle().step(warmer: true)
+        XCTAssertEqual(PanelReading(model).kelvin, 1700)
+        handle().drag(to: 7)
+        XCTAssertEqual(PanelReading(model).kelvin, 1200, accuracy: 1e-6)
+        model.pause(hours: 1)
+        handle().drag(to: 0.5)
+        handle().step(warmer: true)
+        XCTAssertNil(model.hold)
+    }
+
     func testAColorAppOnlyLeavesWarmWhatIsWarm() {
         func detail(hour: Int = 23, shownOn displays: Set<CGDirectDisplayID>) -> String {
-            cue(hour: hour, displays: 2) { model in
+            reading(hour: hour, displays: 2) { model in
                 self.putColorAppInFront(of: model, on: displays)
             }.detail
         }
@@ -111,15 +151,27 @@ final class ScreenRenderTests: XCTestCase {
         XCTAssertEqual(detail(hour: 12, shownOn: [2]), "While \(name) is in front", "nothing is warm by day")
     }
 
-    func testTheDialNamesTheWayToAPreview() {
-        XCTAssertEqual(cue(hour: 21) { $0.pause(hours: 1) }.lockReason, "Resume to preview")
-        XCTAssertEqual(cue(hour: 21) { $0.enabled = false }.lockReason, "Turn Ember on to preview")
-        XCTAssertEqual(cue(hour: 21) { $0.licenseLocked = true }.lockReason, "Activate Ember to preview")
+    /// VoiceOver gets the words, one slider and the button from the panel.
+    func testVoiceOverGetsWordsASliderAndAButton() throws {
+        let model = makeLiveModel(hour: 23)
+        func elements() throws -> [Element] {
+            try Stage(MenuBarView().environmentObject(model), size: ShadePanel.size).elements()
+        }
+        let found = try elements()
+        XCTAssertEqual(found.filter { $0.text == "Night" }.count, 1)
+        XCTAssertTrue(found.contains { $0.role == "AXButton" && $0.name == "Pause" })
+        XCTAssertTrue(found.contains { $0.role == "AXButton" && $0.name == "Settings" })
+        let sliders = found.filter { $0.role == "AXSlider" }
+        XCTAssertEqual(sliders.map(\.name), ["Warmth"])
+        sliders.first?.increment()
+        XCTAssertEqual(model.hold?.kelvin, 1700)
+        model.pause(hours: 1)
+        XCTAssertEqual(try elements().first { $0.role == "AXSlider" }?.isEnabled, false)
     }
 
     func testTheHUDHoldsStillWhileAValueMoves() throws {
         func size(_ message: HUDMessage) -> NSSize {
-            NSHostingView(rootView: CoalHUDView(state: shown(message))).fittingSize
+            NSHostingView(rootView: NoteHUDView(state: shown(message))).fittingSize
         }
         func shown(_ message: HUDMessage) -> HUDState {
             let state = HUDState()
@@ -131,9 +183,9 @@ final class ScreenRenderTests: XCTestCase {
         })
         XCTAssertEqual(widths.count, 1, "\(widths)")
 
-        let paused = HUDMessage(title: "Paused", subtitle: "True color for 1 hour", lit: false)
+        let paused = HUDMessage(title: "Paused", subtitle: "True color for 1 hour")
         for (look, appearance) in looks {
-            let stage = Stage(CoalHUDView(state: shown(paused)), size: size(paused), appearance: appearance)
+            let stage = Stage(NoteHUDView(state: shown(paused)), size: size(paused), appearance: appearance)
             let texts = try stage.elements().filter(\.isText)
             XCTAssertEqual(texts.count, 2)
             let picture = try stage.picture("hud-\(look)", scale: 3)
@@ -143,46 +195,16 @@ final class ScreenRenderTests: XCTestCase {
         }
     }
 
-    /// `AppModel.scrub` refuses while a color app is in front. The dial used to look and feel live on a second display.
-    func testTheDialLocksWhileAColorAppIsInFront() throws {
-        func dial(_ change: (AppModel) -> Void) throws -> (model: AppModel, slider: Element, ring: Double) {
-            let model = makeLiveModel(hour: 13, displays: 2)
-            change(model)
-            let stage = Stage(MenuBarView(clockOverride: time).environmentObject(model), size: panelSize)
-            let slider = try XCTUnwrap(try stage.elements().first { $0.name == "24-hour dial" })
-            // Noon, where the ring is white.
-            return (model, slider, try stage.picture().color(at: CGPoint(x: 170, y: 53)).luminance)
-        }
-        let free = try dial { _ in }
-        XCTAssertTrue(free.slider.isEnabled)
-        free.slider.increment()
-        XCTAssertNotNil(free.model.preview, "the dial previews")
-
-        let locked = try dial { model in
-            self.putColorAppInFront(of: model, on: [2])
-            XCTAssertTrue(model.isActive, "the other display is still Ember's")
-        }
-        XCTAssertNotNil(locked.model.colorAppName)
-        XCTAssertNotNil(PanelCue(locked.model).lockReason)
-        XCTAssertFalse(locked.slider.isEnabled)
-        locked.slider.increment()
-        XCTAssertNil(locked.model.preview)
-        XCTAssertLessThan(locked.ring, free.ring / 3, "and it looks like it")
-    }
-
     // MARK: - Settings and setup
 
-    /// Coal to every edge in both system appearances. A material here let the desktop's colors through.
-    func testSettingsAndSetupAreSolidCoal() throws {
+    func testSettingsAreSolidInEveryLook() throws {
         for (look, appearance) in looks {
-            for (name, stage) in [
-                ("settings", settings(appearance: appearance)), ("settings-busy", settings(model: makeBusyModel(), appearance: appearance, height: 1100)),
-                ("setup", setup(appearance: appearance)), ("setup-elsewhere", setup(isInstalled: false, appearance: appearance)),
-            ] {
-                let picture = try stage.picture("\(name)-\(look)", scale: 2)
-                XCTAssertFalse(picture.isFlat, "\(name), \(look)")
+            let ground = RGB((look == "dark" ? Look.dark : Look.light).ground)
+            for pane in SettingsPane.allCases {
+                let model = makeBusyModel()
+                let picture = try settings(pane, model: model, appearance: appearance).picture("settings-\(pane)-\(look)", scale: 2)
                 for x in [4, picture.size.width - 4] {
-                    XCTAssertLessThan(picture.color(at: CGPoint(x: x, y: 300)).distance(to: RGB(Theme.coal)), 0.01, "\(name), \(look)")
+                    XCTAssertLessThan(picture.color(at: CGPoint(x: x, y: 200)).distance(to: ground), 0.01, "\(pane), \(look)")
                 }
             }
         }
@@ -190,8 +212,8 @@ final class ScreenRenderTests: XCTestCase {
 
     /// `LaunchSmokeTests` finds Settings by "Sleep schedule".
     func testSettingsKeepsItsNames() throws {
-        let texts = try settings(model: makeBusyModel(), height: 1400).elements().map(\.text)
-        for name in ["Sleep schedule", "Display & location", "App", "Weekend wake", "Weekend bedtime"] {
+        let texts = try settings(.light, model: makeBusyModel(), height: 1200).elements().map(\.text)
+        for name in ["Sleep schedule", "Evening", "Weekend wake", "Weekend bedtime"] {
             XCTAssertTrue(texts.contains { $0.contains(name) }, "\(name) is missing in \(texts)")
         }
     }
@@ -206,6 +228,38 @@ final class ScreenRenderTests: XCTestCase {
         }
     }
 
+    func testSetupAndLicenseAreDrawn() throws {
+        let licensing = Licensing(config: LicensingConfig(appID: "ember-render-tests", appName: "Ember"))
+        for (look, appearance) in looks {
+            for isInstalled in [true, false] {
+                let stage = setup(isInstalled: isInstalled, appearance: appearance)
+                XCTAssertFalse(try stage.picture("setup-\(isInstalled ? "" : "downloads-")\(look)", scale: 2).isFlat)
+            }
+            let view = LicenseView(licensing: licensing)
+            let license = Stage(view, size: NSHostingView(rootView: view).fittingSize, appearance: appearance)
+            XCTAssertTrue(try license.elements().contains { $0.text == "Ember is $9 once." })
+            XCTAssertFalse(try license.picture("license-\(look)", scale: 2).isFlat)
+        }
+    }
+
+    /// The handles of the graph change the curve, by VoiceOver as by hand.
+    func testTheCurveHandles() throws {
+        let model = makeLiveModel(hour: 13)
+        func press(_ name: String, up: Bool) throws {
+            let handle = try XCTUnwrap(try settings(.light, model: model, height: 1200).elements().first { $0.name == name }, name)
+            up ? handle.increment() : handle.decrement()
+        }
+        try press("Night warmth", up: false)
+        XCTAssertEqual(model.curve.nightKelvin, 1750)
+        try press("Dusk warmth", up: true)
+        XCTAssertEqual(model.curve.duskKelvin, 2750)
+        let start = model.state.plan.eveningStartMinutes
+        try press("Evening start", up: false)
+        XCTAssertEqual(model.curve.evening, .clock)
+        XCTAssertEqual(model.state.plan.eveningStartMinutes, start - 5, accuracy: 1.01)
+        XCTAssertNil(model.curve.strength)
+    }
+
     func testEveryControlHasAName() throws {
         func check(_ stage: Stage, _ place: String) throws {
             let found = try stage.elements().filter { controls.contains($0.role) }
@@ -214,10 +268,12 @@ final class ScreenRenderTests: XCTestCase {
                 XCTAssertFalse(control.name.isEmpty, "\(control.role) at \(control.frame) without a name in \(place)")
             }
         }
-        try check(settings(model: makeBusyModel(), height: 1400), "settings")
+        for pane in SettingsPane.allCases {
+            try check(settings(pane, model: makeBusyModel(), height: 1400), "\(pane)")
+        }
         try check(setup(), "setup")
         for state in panelStates() {
-            try check(Stage(MenuBarView().environmentObject(state.model), size: panelSize), state.name)
+            try check(Stage(MenuBarView().environmentObject(state.model), size: ShadePanel.size), "\(state.name)")
         }
     }
 
@@ -227,43 +283,43 @@ final class ScreenRenderTests: XCTestCase {
             let usable = try stage.elements().filter { controls.contains($0.role) && ($0.isEnabled || $0.role == "AXLink") }
             XCTAssertGreaterThanOrEqual(stage.keyboardStops().count, usable.count, "\(usable.map(\.name)) in \(place)")
         }
-        try XCTSkipIf(settings().keyboardStops().isEmpty, "no keyboard navigation here")
-        try check(settings(model: makeBusyModel(), height: 1400), "settings")
+        try XCTSkipIf(settings(.light).keyboardStops().isEmpty, "no keyboard navigation here")
+        for pane in SettingsPane.allCases {
+            try check(settings(pane, model: makeBusyModel(), height: 1400), "\(pane)")
+        }
         try check(setup(), "setup")
         for state in panelStates() {
-            try check(Stage(MenuBarView(clockOverride: state.now).environmentObject(state.model), size: panelSize), state.name)
-        }
-    }
-
-    /// VoiceOver's box, and the click it sends, have to land on the choice they belong to.
-    func testEveryChoiceIsWhereItIsDrawn() throws {
-        let names = ["Gentle", "Standard", "Deep"], stage = Stage(MenuBarView().environmentObject(makeModel()), size: panelSize)
-        let choices = try stage.elements().filter { $0.role == "AXRadioButton" && names.contains($0.name) }
-        XCTAssertEqual(choices.map(\.name), names)
-        let width = (324.0 - 16) / CGFloat(names.count)
-        for (index, choice) in choices.enumerated() {
-            XCTAssertEqual(choice.frame.midX, 16 + width * (CGFloat(index) + 0.5), accuracy: width / 4, choice.name)
+            try check(Stage(MenuBarView().environmentObject(state.model), size: ShadePanel.size), "\(state.name)")
         }
     }
 
     // MARK: - Contrast
 
     func testTextColorsClearAA() {
-        for ground in [Theme.coal, Theme.coalRaised] {
-            for text in [Theme.ashInk, Theme.ash2] {
-                XCTAssertGreaterThanOrEqual(RGB(text).contrast(with: RGB(ground)), 4.5)
+        for look in [Look.dark, Look.light] {
+            for ground in [look.ground, look.raised] {
+                for text in [look.ink, look.quiet] {
+                    XCTAssertGreaterThanOrEqual(RGB(text).contrast(with: RGB(ground)), 4.5)
+                }
+                XCTAssertGreaterThanOrEqual(RGB(look.accent).contrast(with: RGB(ground)), 3, "controls")
             }
         }
-        XCTAssertGreaterThanOrEqual(RGB(Theme.ember).contrast(with: RGB(Theme.coal)), 4.5)
-        XCTAssertLessThan(RGB(Theme.ember).contrast(with: RGB(Theme.coalRaised)), 4.5, "the reason Ember text stays on Coal")
+        // The temperature is written on the light where the shade is too short for it.
+        for kelvin in stride(from: 5000.0, through: 6500, by: 100) {
+            let light = LightField.color(.kelvin(kelvin), warmth: Warmth.fraction(kelvin: kelvin), down: 0.05, dark: true)
+            XCTAssertGreaterThanOrEqual(RGB(Look.light.ink).contrast(with: RGB(light)), 4.5, "\(kelvin) K")
+        }
+    }
 
-        for colors in [PanelColors.dark, .light] {
-            let chosen = RGB(colors.chosen, over: colors.ground)
-            for text in [colors.ink, colors.quiet] {
-                XCTAssertGreaterThanOrEqual(RGB(text).contrast(with: RGB(colors.ground)), 4.5)
-                XCTAssertGreaterThanOrEqual(RGB(text).contrast(with: chosen), 4.5)
-            }
-            XCTAssertGreaterThanOrEqual(RGB(colors.accent).contrast(with: RGB(colors.ground)), 4.5)
+    /// Warmer is always less light, and the light only grows toward the foot.
+    func testTheLightUnderTheShade() {
+        func luminance(_ warmth: Double, _ down: Double) -> Double {
+            RGB(LightField.color(.kelvin(Warmth.kelvin(fraction: warmth)), warmth: warmth, down: down, dark: true)).luminance
+        }
+        for step in 1 ... 50 {
+            let at = Double(step) / 50
+            XCTAssertLessThan(luminance(at, 1), luminance(at - 0.02, 1))
+            XCTAssertGreaterThan(luminance(0.7, at), luminance(0.7, at - 0.02))
         }
     }
 
@@ -276,7 +332,7 @@ final class ScreenRenderTests: XCTestCase {
                 (element.text, element.role == "AXButton"
                     ? picture.strongestContrast(in: element.frame) : picture.faintestLine(in: element.frame))
             }
-            XCTAssertGreaterThan(ratios.count, 4, place)
+            XCTAssertGreaterThan(ratios.count, 1, place)
             for (text, ratio) in ratios {
                 XCTAssertGreaterThanOrEqual(ratio, 4.5, "\"\(text)\" in \(place)")
             }
@@ -284,100 +340,29 @@ final class ScreenRenderTests: XCTestCase {
                 print("EMBER_CONTRAST \(place): \(ratios.count) texts, lowest \(String(format: "%.2f", lowest.1)) \"\(lowest.0)\"")
             }
         }
-        try audit(settings(model: makeBusyModel(), height: 1400), "settings")
         try audit(setup(), "setup")
         for (look, appearance) in looks {
+            for pane in SettingsPane.allCases {
+                let model = makeBusyModel()
+                try audit(settings(pane, model: model, appearance: appearance, height: 1200), "\(pane), \(look)")
+            }
+            for isInstalled in [true, false] {
+                try audit(setup(isInstalled: isInstalled, appearance: appearance), "setup, \(look)")
+            }
             for state in panelStates() {
-                let view = MenuBarView(clockOverride: state.now).environmentObject(state.model)
-                try audit(Stage(view, size: panelSize, appearance: appearance), "\(state.name) panel, \(look)")
+                let view = MenuBarView().environmentObject(state.model)
+                try audit(Stage(view, size: ShadePanel.size, appearance: appearance), "\(state.name), \(look)")
             }
         }
     }
 
-    // MARK: - Fine-tuning
-
-    /// VoiceOver moves a slider by the step it shows, and back to exactly nothing.
-    func testFineTuningByStep() throws {
-        let model = makeLiveModel(hour: 22)
-        func slider() throws -> Element {
-            try XCTUnwrap(try settings(model: model, height: 1400).elements().first { $0.name == "Color temperature" })
-        }
-        try slider().increment()
-        XCTAssertEqual(model.manualKelvinOffset, 50, accuracy: 1e-6)
-        try slider().decrement()
-        XCTAssertEqual(model.manualKelvinOffset, 0)
-        try slider().decrement()
-        XCTAssertEqual(model.manualKelvinOffset, -50, accuracy: 1e-6)
-    }
-
-    /// Left alone, the system's slider jumps 5% of its range: whole hours here, and no way to +5.5 h.
-    func testArrowKeysMoveASliderByOneStep() throws {
-        struct SteppedSlider: View {
-            @State private var hours = 0.0
-            var changed: (Double) -> Void
-
-            var body: some View {
-                ControlSlider(title: "Offset", value: $hours, range: -12 ... 12, step: 0.5, neutral: 0, reading: "", ends: ("", ""))
-                    .onChange(of: hours) { changed(hours) }
-            }
-        }
-        var hours = 0.0
-        let stage = Stage(SteppedSlider { hours = $0 }, size: NSSize(width: 400, height: 60))
-        stage.focus(try XCTUnwrap(stage.keyboardStops().first))
-        let values = [NSRightArrowFunctionKey, NSUpArrowFunctionKey, NSLeftArrowFunctionKey, NSDownArrowFunctionKey].map { arrow in
-            stage.press(arrow)
-            return hours
-        }
-        XCTAssertEqual(values, [0.5, 1, 0.5, 0])
-    }
-
-    func testANudgeIsDescribedByWhatItDoes() {
-        let plan = Schedule.plan(wake: ClockTime(hour: 7, minute: 0), bed: ClockTime(hour: 23, minute: 0), sunrise: nil, sunset: nil)
-        let day = Schedule.state(elapsed: 6 * 60, plan: plan), night = Schedule.state(elapsed: plan.awakeMinutes, plan: plan)
-        XCTAssertNil(ControlFormat.nudge(kelvin: 0, dim: 0, on: night))
-        XCTAssertNil(ControlFormat.nudge(kelvin: 200, dim: 0.1, on: day), "6500 K at full brightness is the top")
-        XCTAssertEqual(ControlFormat.nudge(kelvin: 200, dim: 0, on: night), "200 K cooler")
-        XCTAssertEqual(ControlFormat.nudge(kelvin: -1000, dim: 0.1, on: night), "600 K warmer, 10% brighter", "1200 K is the floor")
-        XCTAssertEqual([-0.08, 0, 0.1].map(ControlFormat.percentOffset), ["−8%", "0%", "+10%"])
-    }
-
-    // MARK: - Visual Regressions
-
-    func testInactiveDialMasterSwitchAndHUDRegressions() throws {
-        // 1. Inactive DayDial ring is strictly monochrome (no warm amber bleed on bottom arc).
-        let offModel = makeLiveModel(hour: 21)
-        offModel.enabled = false
-        offModel.tick(now: time)
-        let offPicture = try Stage(MenuBarView(clockOverride: time).environmentObject(offModel), size: panelSize).picture(scale: 2)
-        // Bottom of the 170 pt ring centered at x=170 (header 24 + top 12 + topPad 12 = 48 -> bottom ring stroke around y=213).
-        let bottomRing = offPicture.color(at: CGPoint(x: 170, y: 213))
-        XCTAssertLessThan(max(abs(bottomRing.r - bottomRing.g), abs(bottomRing.g - bottomRing.b)), 0.02, "inactive ring must be true monochrome: \(bottomRing)")
-
-        // 2. Master switch clears WCAG 1.4.11 (>= 3.5:1) ON track in both dark and light appearances, and disables when locked.
-        for (look, appearance) in looks {
-            let activeModel = makeLiveModel(hour: 13)
-            let stage = Stage(MenuBarView(clockOverride: time).environmentObject(activeModel), size: panelSize, appearance: appearance)
-            let toggle = try XCTUnwrap(try stage.elements().first { $0.role == "AXCheckBox" && $0.name == "Ember" })
-            XCTAssertTrue(toggle.isEnabled, look)
-            let picture = try stage.picture(scale: 3)
-            let ground = RGB(look == "dark" ? PanelColors.dark.ground : PanelColors.light.ground)
-            // Sample Ember ON track near left side of the 32x18 pill (away from right-aligned knob).
-            let trackPoint = CGPoint(x: toggle.frame.minX + 7, y: toggle.frame.midY)
-            XCTAssertGreaterThanOrEqual(picture.color(at: trackPoint).contrast(with: ground), 3.5, "master switch contrast in \(look)")
-        }
-        let lockedModel = makeLiveModel(hour: 20)
-        lockedModel.licenseLocked = true
-        let lockedStage = Stage(MenuBarView(clockOverride: time).environmentObject(lockedModel), size: panelSize)
-        let lockedToggle = try XCTUnwrap(try lockedStage.elements().first { $0.role == "AXCheckBox" && $0.name == "Ember" })
-        XCTAssertFalse(lockedToggle.isEnabled, "master switch must disable while locked")
-
-        // 3. CoalHUD stays dark Coal even when hosted in light (.aqua) appearance.
+    func testTheHUDStaysDark() throws {
         let hudState = HUDState()
-        hudState.message = HUDMessage(title: "Paused", subtitle: "True color for 1 hour", lit: false)
+        hudState.message = HUDMessage(title: "Paused", subtitle: "True color for 1 hour")
         hudState.shown = true
-        let hudSize = NSHostingView(rootView: CoalHUDView(state: hudState)).fittingSize
-        let darkHUD = try Stage(CoalHUDView(state: hudState), size: hudSize, appearance: .darkAqua).picture(scale: 2)
-        let lightHUD = try Stage(CoalHUDView(state: hudState), size: hudSize, appearance: .aqua).picture(scale: 2)
+        let hudSize = NSHostingView(rootView: NoteHUDView(state: hudState)).fittingSize
+        let darkHUD = try Stage(NoteHUDView(state: hudState), size: hudSize, appearance: .darkAqua).picture(scale: 2)
+        let lightHUD = try Stage(NoteHUDView(state: hudState), size: hudSize, appearance: .aqua).picture(scale: 2)
         let sample = CGPoint(x: hudSize.width - 10, y: hudSize.height / 2)
         XCTAssertLessThan(lightHUD.color(at: sample).distance(to: darkHUD.color(at: sample)), 0.04, "light HUD must not wash out")
     }
@@ -423,26 +408,25 @@ final class ScreenRenderTests: XCTestCase {
     /// Something in every list, and every optional part open.
     private func makeBusyModel() -> AppModel {
         let model = makeLiveModel(hour: 22, displays: 2)
-        model.setNudge(kelvin: -100)
+        model.setHold(kelvin: 2000)
         model.weekend.enabled = true
-        model.addColorApp(bundleID: "com.example.video", name: "Video")
+        model.setLight(.warmth(3400), forApp: "com.example.video", name: "Video")
+        model.setLight(.trueColor, forApp: "com.example.paint", name: "Paint")
         model.tick(now: time)
         return model
     }
 
-    private func cue(
-        hour: Int, minute: Int = 10, displays: Int = 1, _ change: (AppModel) -> Void = { _ in }
-    ) -> PanelCue {
-        let model = makeLiveModel(hour: hour, minute: minute, displays: displays)
+    private func reading(hour: Int, displays: Int = 1, _ change: (AppModel) -> Void = { _ in }) -> PanelReading {
+        let model = makeLiveModel(hour: hour, displays: displays)
         change(model)
         model.tick(now: time)
-        return PanelCue(model)
+        return PanelReading(model)
     }
 
     private func putColorAppInFront(of model: AppModel, on displays: Set<CGDirectDisplayID>) {
         model.frontmostApp = { .current }
         model.displaysShowing = { _ in displays }
-        model.addColorApp(bundleID: Bundle.main.bundleIdentifier ?? "", name: "Host")
+        model.setLight(.trueColor, forApp: Bundle.main.bundleIdentifier ?? "", name: "Host")
         model.tick(now: time)
     }
 
@@ -457,18 +441,19 @@ final class ScreenRenderTests: XCTestCase {
             state("day", hour: 13),
             state("night", hour: 23),
             state("darkroom", hour: 23) { $0.darkroomEnabled = true },
-            state("nudged", hour: 23) { $0.setNudge(kelvin: -300, dim: -0.05) },
-            state("preview", hour: 13) { $0.scrub(to: 0.95) },
+            state("dusk", hour: 20),
+            state("held", hour: 23) { $0.setHold(kelvin: 3200) },
             state("paused", hour: 21) { $0.pause(hours: 1) },
             state("off", hour: 21) { $0.enabled = false },
             state("locked", hour: 20) { $0.licenseLocked = true },
         ]
     }
 
-    /// With "Fine-tune" open.
-    private func settings(model: AppModel? = nil, appearance: NSAppearance.Name = .darkAqua, height: CGFloat = 680) -> Stage {
-        let size = NSSize(width: 520, height: height)
-        let view = SettingsView(showsFineTuning: true).environmentObject(model ?? makeModel()).frame(width: size.width, height: size.height)
+    private func settings(
+        _ pane: SettingsPane, model: AppModel? = nil, appearance: NSAppearance.Name = .darkAqua, height: CGFloat? = nil
+    ) -> Stage {
+        let size = NSSize(width: SettingsPane.width, height: height ?? pane.height)
+        let view = SettingsView(pane: pane).environmentObject(model ?? makeModel()).frame(width: size.width, height: size.height)
         return Stage(view, size: size, appearance: appearance)
     }
 
@@ -521,6 +506,22 @@ private final class Stage {
             try picture.data.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png"))
         }
         return picture
+    }
+
+    /// With the mouse, from the top left.
+    func drag(from start: CGPoint, by distance: CGFloat) throws {
+        window.orderFrontRegardless()
+        func send(_ type: NSEvent.EventType, _ y: CGFloat) throws {
+            try window.sendEvent(XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: CGPoint(x: start.x, y: host.bounds.height - y), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1
+            )))
+            settle()
+        }
+        try send(.leftMouseDown, start.y)
+        for step in 1 ... 8 { try send(.leftMouseDragged, start.y + distance * CGFloat(step) / 8) }
+        try send(.leftMouseUp, start.y + distance)
     }
 
     func focus(_ view: NSView) {
@@ -730,6 +731,10 @@ private struct Picture {
 
     func color(at point: CGPoint) -> RGB {
         pixel(Int(point.x * scale), Int(point.y * scale))
+    }
+
+    func alpha(at point: CGPoint) -> Double {
+        rep.colorAt(x: Int(point.x * scale), y: Int(point.y * scale)).map { Double($0.alphaComponent) } ?? 0
     }
 
     /// Between the most common color in `rect` and the one that stands out from it most.

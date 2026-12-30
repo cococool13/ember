@@ -13,12 +13,12 @@ super-properties, privacy rules and keys live there. Read it before changing ana
   autocapture, the posthog-ios floor (3.85.3; `project.yml` pins `from: 3.92.0`), `scripts/upload-dsyms.sh` and the
   Debug-only `--posthog-test-crash` flag. `AppDelegate.applicationDidFinishLaunching` (`Ember/EmberApp.swift`) calls
   `Analytics.start()`.
-- Settings toggle: "Share anonymous usage and crash reports" in `SettingsView` (`Ember/SettingsWindow.swift`),
+- Settings toggle: "Share anonymous usage and crash reports" in `SettingsView` (`Ember/Settings/SettingsWindow.swift`),
   bound to `Analytics.isEnabled()` / `Analytics.setEnabled(_:)`. `Analytics.start()` skips `setup` entirely when it
   is off (`Analytics.startToken`) and calls `optIn()` right after `setup`; `start()` is idempotent, so turning the
   toggle on mid-run sets the SDK up then.
 - `activated` (`activation: first_warmth`): the first time Ember applies a warm tint (below 6500K) to the screen,
-  from the schedule or a manual change (on, Resume, night strength, Shortcuts, dragging the day preview). Fires in
+  from the schedule or a manual change (on, Resume, night strength, Shortcuts, pulling the shade). Fires in
   `DisplayEngine.apply(_ target:)` (`Ember/DisplayEngine.swift`) after the warm gamma table is written, so it marks
   the first warm frame actually on screen (a fade's first warm step, a snap, or a scrub). Ember only writes while
   active (licensed, set up, on, not paused). Day 6500K and the cooler morning boost do not count.

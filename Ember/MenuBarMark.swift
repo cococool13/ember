@@ -1,12 +1,9 @@
 import AppKit
-import SwiftUI
 
 /// The Ember mark: a disc with its lit side toward the lower right, like the
 /// sun going down, cut by an elliptical terminator as on a real sphere.
-/// The app icon (`design/icon/ember.png`) is the same mark as a lit object.
 enum EmberGeometry {
     static let tilt = 28.0 * Double.pi / 180
-    static let iconTerminator = 0.42
 
     /// The lit crescent. `terminator` 0 lights half the disc; near 1 lights a
     /// sliver. `yDown` is true for SwiftUI and flipped views.
@@ -36,65 +33,106 @@ enum EmberGeometry {
     }
 }
 
-enum MenuBarMark {
-    /// Template image. A ring by day; the crescent fills in at dusk and
-    /// thickens at night.
-    static func image(phase: Phase? = .day, pointSize: CGFloat = 18) -> NSImage {
+enum MenuBarStyle: String, CaseIterable, Sendable {
+    case crescent, sun, level, temperature
+
+    var label: String { rawValue.capitalized }
+}
+
+/// What stands in the menu bar. Equal ones look the same, so the button is only touched when something changed.
+struct MenuBarMark: Equatable {
+    private static let levels = 8.0
+
+    let style: MenuBarStyle
+    /// Nil while Ember is off or paused.
+    let phase: Phase?
+    /// The warmth in eighths, for `.level`.
+    let level: Double
+    /// Words in place of a picture.
+    let title: String
+
+    init(style: MenuBarStyle, phase: Phase?, kelvin: Double = Schedule.dayKelvin) {
+        self.style = style
+        self.phase = style == .temperature ? nil : phase
+        level = style == .level ? (Warmth.fraction(kelvin: kelvin) * Self.levels).rounded(.up) / Self.levels : 0
+        title = style == .temperature ? ControlFormat.kelvin((kelvin / 100).rounded() * 100) : ""
+    }
+
+    /// Template image. By day it is an outline; it fills in at dusk and at night.
+    func image(pointSize: CGFloat = 18) -> NSImage {
+        let mark = self
         let size = NSSize(width: pointSize, height: pointSize)
         let image = NSImage(size: size, flipped: false) { rect in
+            NSColor.black.set()
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
             let r = min(rect.width, rect.height) / 2 - 2.5
             let center = CGPoint(x: rect.midX, y: rect.midY)
-            NSColor.black.set()
-            let ring = NSBezierPath(ovalIn: NSRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
-            ring.lineWidth = 1
-            ring.stroke()
-            let terminator: Double?
-            switch phase {
-            case .evening: terminator = 0.64
-            case .night: terminator = 0.5
-            default: terminator = nil
-            }
-            if let terminator, let context = NSGraphicsContext.current?.cgContext {
-                context.addPath(EmberGeometry.crescent(center: center, radius: r, terminator: terminator, yDown: false))
-                context.setFillColor(NSColor.black.cgColor)
-                context.fillPath()
+            switch mark.style {
+            case .crescent, .temperature: mark.drawCrescent(center, r)
+            case .sun: mark.drawSun(context, center, r)
+            case .level: mark.drawLevel(context, center, r)
             }
             return true
         }
         image.isTemplate = true
         return image
     }
-}
 
-/// The full-colour mark for inside the panel: dark disc, ember rim, and a
-/// crescent that warms from ember at the tips to daylight on the limb.
-struct EmberMark: View {
-    var lit = true
-
-    var body: some View {
-        Canvas { context, size in
-            let r = min(size.width, size.height) / 2 * 0.86
-            let center = CGPoint(x: size.width / 2, y: size.height / 2)
-            let disc = Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
-            context.fill(disc, with: .color(Theme.coal))
-            context.stroke(disc, with: .color(Theme.ember.opacity(lit ? 0.55 : 0.35)), lineWidth: max(1, r * 0.08))
-            let crescent = Path(EmberGeometry.crescent(center: center, radius: r, terminator: EmberGeometry.iconTerminator, yDown: true))
-            let hot = CGPoint(
-                x: center.x + r * 0.92 * CGFloat(cos(EmberGeometry.tilt)),
-                y: center.y + r * 0.92 * CGFloat(sin(EmberGeometry.tilt))
-            )
-            let shading: GraphicsContext.Shading = lit
-                ? .radialGradient(
-                    Gradient(stops: [
-                        .init(color: Color(red: 1, green: 0.886, blue: 0.737), location: 0),
-                        .init(color: Theme.ember, location: 0.55),
-                        .init(color: Color(red: 0.478, green: 0.165, blue: 0.07), location: 1),
-                    ]),
-                    center: hot, startRadius: 0, endRadius: r * 1.6
-                )
-                : .color(Theme.smoke)
-            context.fill(crescent, with: shading)
+    private func drawCrescent(_ center: CGPoint, _ r: CGFloat) {
+        let ring = NSBezierPath(ovalIn: NSRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
+        ring.lineWidth = 1
+        ring.stroke()
+        let terminator: Double?
+        switch phase {
+        case .evening: terminator = 0.64
+        case .night: terminator = 0.5
+        default: terminator = nil
         }
-        .accessibilityHidden(true)
+        if let terminator, let context = NSGraphicsContext.current?.cgContext {
+            context.addPath(EmberGeometry.crescent(center: center, radius: r, terminator: terminator, yDown: false))
+            context.setFillColor(NSColor.black.cgColor)
+            context.fillPath()
+        }
+    }
+
+    /// High by day, on the horizon in the morning and evening, a sliver above it at night.
+    private func drawSun(_ context: CGContext, _ center: CGPoint, _ r: CGFloat) {
+        let horizon = center.y - r * 0.62
+        let height: CGFloat
+        switch phase {
+        case .morning, .evening: height = horizon + r * 0.2
+        case .night: height = horizon - r * 0.28
+        case .day, nil: height = center.y + r * 0.42
+        }
+        context.setLineWidth(1.4)
+        context.setLineCap(.round)
+        context.move(to: CGPoint(x: center.x - r, y: horizon))
+        context.addLine(to: CGPoint(x: center.x + r, y: horizon))
+        context.strokePath()
+        context.saveGState()
+        context.clip(to: CGRect(x: center.x - r, y: horizon + 1.6, width: r * 2, height: r * 3))
+        let sun = r * 0.78
+        let disc = CGRect(x: center.x - sun, y: height - sun, width: sun * 2, height: sun * 2)
+        if phase == nil {
+            context.setLineWidth(1)
+            context.strokeEllipse(in: disc.insetBy(dx: 0.5, dy: 0.5))
+        } else {
+            context.fillEllipse(in: disc)
+        }
+        context.restoreGState()
+    }
+
+    /// A glass that fills up as the light gets warmer.
+    private func drawLevel(_ context: CGContext, _ center: CGPoint, _ r: CGFloat) {
+        let glass = CGRect(x: center.x - r * 0.72, y: center.y - r, width: r * 1.44, height: r * 2)
+        let outline = CGPath(roundedRect: glass, cornerWidth: 3, cornerHeight: 3, transform: nil)
+        context.setLineWidth(1)
+        context.addPath(outline)
+        context.strokePath()
+        context.saveGState()
+        context.addPath(CGPath(roundedRect: glass.insetBy(dx: 1.5, dy: 1.5), cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
+        context.clip()
+        context.fill(CGRect(x: glass.minX, y: glass.minY + 1.5, width: glass.width, height: (glass.height - 3) * level))
+        context.restoreGState()
     }
 }

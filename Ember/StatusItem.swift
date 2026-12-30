@@ -8,8 +8,7 @@ final class StatusItem: NSObject {
     private let item: NSStatusItem
     private var panel: NSPanel?
     private(set) var lastOpenLatencyMilliseconds = 0.0
-    private var installedMark = false
-    private var markPhase: Phase?
+    private var mark: MenuBarMark?
     private let presence = PanelPresence()
     /// Bumped on every open and close, so a stale close never hides a panel
     /// that was reopened mid-animation.
@@ -27,9 +26,9 @@ final class StatusItem: NSObject {
 
     init(model: AppModel) {
         self.model = model
-        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
-        item.button?.imagePosition = .imageOnly
+        item.button?.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
         item.button?.target = self
         item.button?.action = #selector(toggle(_:))
         item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
@@ -63,13 +62,11 @@ final class StatusItem: NSObject {
         }
         // From macOS 26 on another process draws the menu bar, and the one above hears it all. Before that the icon is in a window
         // of Ember's own, and its events never get there.
-        if #unavailable(macOS 26) {
-            if let monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel, handler: { [weak self] event in
-                MainActor.assumeIsolated { self?.scrolled(event) }
-                return event
-            }) {
-                scrollMonitors.append(monitor)
-            }
+        if #unavailable(macOS 26), let monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel, handler: { [weak self] event in
+            MainActor.assumeIsolated { self?.scrolled(event) }
+            return event
+        }) {
+            scrollMonitors.append(monitor)
         }
     }
 
@@ -89,11 +86,15 @@ final class StatusItem: NSObject {
     }
 
     private func refreshChrome() {
-        let phase = model.isActive ? model.state.phase : nil
-        if !installedMark || phase != markPhase {
-            item.button?.image = MenuBarMark.image(phase: phase)
-            markPhase = phase
-            installedMark = true
+        let next = MenuBarMark(
+            style: model.menuBarStyle, phase: model.isActive ? model.state.phase : nil,
+            kelvin: model.isActive ? model.shownTarget.kelvin : Schedule.dayKelvin
+        )
+        if next != mark {
+            item.button?.image = next.image()
+            item.button?.title = next.title
+            item.button?.imagePosition = next.title.isEmpty ? .imageOnly : .noImage
+            mark = next
         }
         let tooltip = tooltip
         if item.button?.toolTip != tooltip {
@@ -106,6 +107,7 @@ final class StatusItem: NSObject {
     var tooltip: String {
         if !model.enabled { return "Ember is off" }
         if let name = model.colorAppName { return "True color for \(name)" }
+        if model.hold != nil { return "Held until \(model.nextPhaseStart.label)" }
         if model.isTimedPause { return "Ember paused" }
         if model.needsOnboarding { return "Finish setting up Ember" }
         if model.licenseLocked { return "Activate Ember" }
@@ -162,7 +164,7 @@ final class StatusItem: NSObject {
         let host = NSHostingController(rootView: PanelRoot(presence: presence).environmentObject(model))
         host.view.wantsLayer = true
         host.view.layer?.backgroundColor = NSColor.clear.cgColor
-        let size = NSSize(width: Theme.panelWidth, height: Theme.panelHeight)
+        let size = ShadePanel.size
         host.view.frame = NSRect(origin: .zero, size: size)
 
         let panel = EmberPanel(
@@ -267,9 +269,11 @@ final class StatusItem: NSObject {
         } else if model.licenseLocked {
             add("Activate…", #selector(activate))
         } else if model.enabled {
-            add(model.isTimedPause ? "Resume Schedule" : "Pause for One Hour", #selector(togglePause), key: "p")
+            add(model.isTimedPause ? "Resume Schedule" : model.pauseLength == .hour ? "Pause for One Hour" : "Pause Until Morning", #selector(togglePause), key: "p")
             if !model.isTimedPause {
-                add("Pause Until Morning", #selector(pauseUntilMorning))
+                if model.pauseLength == .hour {
+                    add("Pause Until Morning", #selector(pauseUntilMorning))
+                }
                 if model.nightUntil == nil {
                     add("Start Night Light Now", #selector(toggleNightNow))
                 } else {
@@ -294,7 +298,7 @@ final class StatusItem: NSObject {
         if model.isTimedPause {
             model.resume()
         } else {
-            model.pause(hours: 1)
+            model.pause()
         }
     }
 
@@ -471,10 +475,9 @@ private struct PanelRoot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        // Only the clocked light section reads the stage, so the open
-        // animation does not re-evaluate the whole panel.
         MenuBarView()
-            .environment(\.panelClockRunning, presence.stage == .shown)
+            // A closed panel keeps its views and takes on new light, but has nobody to animate it for.
+            .transaction { if presence.stage == .leaving { $0.animation = nil; $0.disablesAnimations = true } }
             .scaleEffect(reduceMotion ? 1 : scale, anchor: presence.anchor)
             .offset(y: reduceMotion ? 0 : offset)
     }

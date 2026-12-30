@@ -12,6 +12,7 @@ final class AppModel: ObservableObject {
             if !enabled {
                 pausedUntil = nil
                 nightUntil = nil
+                hold = nil
             }
             tick()
         }
@@ -25,8 +26,39 @@ final class AppModel: ObservableObject {
         didSet { persistClock(bed, key: Keys.bed); tick() }
     }
 
-    @Published var strength: NightStrength {
-        didSet { defaults.set(strength.rawValue, forKey: Keys.strength); tick() }
+    @Published var curve: LightCurve {
+        didSet {
+            let valid = curve.valid
+            if valid != curve {
+                curve = valid
+            }
+            save(curve, key: Keys.curve)
+            tick()
+        }
+    }
+
+    @Published var fadeSpeed: FadeSpeed {
+        didSet { defaults.set(fadeSpeed.rawValue, forKey: Keys.fadeSpeed) }
+    }
+
+    @Published var pauseLength: PauseLength {
+        didSet { defaults.set(pauseLength.rawValue, forKey: Keys.pauseLength) }
+    }
+
+    @Published var usesRoomLight: Bool {
+        didSet { defaults.set(usesRoomLight, forKey: Keys.usesRoomLight); tick() }
+    }
+
+    @Published var lightensForCamera: Bool {
+        didSet { defaults.set(lightensForCamera, forKey: Keys.lightensForCamera); tick() }
+    }
+
+    @Published var lightensForVideo: Bool {
+        didSet { defaults.set(lightensForVideo, forKey: Keys.lightensForVideo); tick() }
+    }
+
+    @Published var menuBarStyle: MenuBarStyle {
+        didSet { defaults.set(menuBarStyle.rawValue, forKey: Keys.menuBarStyle) }
     }
 
     @Published var colorAppBypass: Bool {
@@ -39,9 +71,7 @@ final class AppModel: ObservableObject {
 
     @Published var weekend: WeekendSchedule {
         didSet {
-            if let data = try? JSONEncoder().encode(weekend) {
-                defaults.set(data, forKey: Keys.weekend)
-            }
+            save(weekend, key: Keys.weekend)
             tick()
         }
     }
@@ -54,12 +84,13 @@ final class AppModel: ObservableObject {
     // MARK: - State
 
     @Published private(set) var peekingTrueColor = false
-    @Published private(set) var manualKelvinOffset = 0.0
-    @Published private(set) var manualDimOffset = 0.0
+    /// Light set by hand, until the next part of the day.
+    @Published private(set) var hold: LightHold?
     @Published private(set) var activeContextOverride: ContextOverride = .none
     @Published private(set) var windDownMinutesRemaining: Int?
 
-    @Published private(set) var additionalColorApps: [String: String]
+    /// Apps with a light of their own. The built-in photo and design apps are only here when somebody changed them.
+    @Published private(set) var exceptions: [AppException]
 
     @Published var pausedUntil: Date?
     /// Night light now, ahead of the schedule, until the next wake time.
@@ -82,6 +113,8 @@ final class AppModel: ObservableObject {
     /// Set by Quit: the panel closes while the screen fades back to true color.
     @Published private(set) var quitting = false
     @Published var colorAppName: String?
+    /// The app in front that has a warmth of its own.
+    @Published private(set) var warmthApp: AppException?
     @Published private(set) var openAtLogin: Bool
     @Published private(set) var loginNeedsApproval = false
     @Published private(set) var loginError: String?
@@ -122,6 +155,10 @@ final class AppModel: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     /// Displays in true color because of the app in front.
     private(set) var bypassedDisplayIDs: Set<CGDirectDisplayID> = []
+    /// Displays with the warmth of the app in front.
+    private(set) var warmthAppDisplayIDs: Set<CGDirectDisplayID> = []
+    /// The user's hand is on the warmth control, and the light goes along without a fade.
+    private var isTracking = false
     /// What the plan last asked of each display, and when a fade to that has to be over. Previews and pauses leave them alone.
     private var goals: [CGDirectDisplayID: DisplayEngine.Target] = [:]
     private var fadeEnds: TimeInterval = 0
@@ -139,6 +176,7 @@ final class AppModel: ObservableObject {
     lazy var displaysShowing: (NSRunningApplication?) -> Set<CGDirectDisplayID> = { [displayManager] in
         displayManager.displayIDsForApp($0)
     }
+
     var writeFrame: (DisplayEngine.Target, [CGDirectDisplayID: DisplayEngine.Target]?) -> Void = AppModel.isRunningTests
         ? { _, _ in }
         : { DisplayEngine.apply($0, perDisplay: $1) }
@@ -147,12 +185,17 @@ final class AppModel: ObservableObject {
         NightShift.disable()
         return FluxGuard.quitIfRunning()
     }
+
     var retryBrightness: () -> Void = { HardwareBrightnessController.shared.retryRestores() }
-    var showNote: (HUDMessage, TimeInterval) -> Void = { CoalHUD.shared.show($0, duration: $1) }
+    var showNote: (HUDMessage, TimeInterval) -> Void = { NoteHUD.shared.show($0, duration: $1) }
     var terminate: () -> Void = { NSApp.terminate(nil) }
 
     /// Tests end a tick before it reaches the displays. One that wants the whole tick turns this off.
     var skipsDisplays = AppModel.isRunningTests
+
+    var now: Date {
+        clock()
+    }
 
     var isTimedPause: Bool {
         if let pausedUntil, pausedUntil > clock() {
@@ -196,17 +239,29 @@ final class AppModel: ObservableObject {
         hotkeys = GlobalHotkeys()
         let wake = ClockTime.from(minutes: defaults.object(forKey: Keys.wake) as? Int ?? RecommendedProfile.wake.minutes)
         let bed = ClockTime.from(minutes: defaults.object(forKey: Keys.bed) as? Int ?? RecommendedProfile.bed.minutes)
-        let strength = NightStrength(rawValue: defaults.string(forKey: Keys.strength) ?? "") ?? RecommendedProfile.strength
+        // Before 0.11 there were three presets and nothing else to choose.
+        let preset = NightStrength(rawValue: defaults.string(forKey: Keys.strength) ?? "") ?? RecommendedProfile.strength
+        let curve = (Self.load(LightCurve.self, key: Keys.curve, from: defaults) ?? preset.curve).valid
         enabled = defaults.object(forKey: Keys.enabled) as? Bool ?? true
         self.wake = wake
         self.bed = bed
-        self.strength = strength
+        self.curve = curve
+        func choice<T: RawRepresentable>(_ key: String, or fallback: T) -> T where T.RawValue == String {
+            defaults.string(forKey: key).flatMap(T.init) ?? fallback
+        }
+        fadeSpeed = choice(Keys.fadeSpeed, or: .smooth)
+        pauseLength = choice(Keys.pauseLength, or: .hour)
+        menuBarStyle = choice(Keys.menuBarStyle, or: .crescent)
+        usesRoomLight = defaults.object(forKey: Keys.usesRoomLight) as? Bool ?? true
+        lightensForCamera = defaults.object(forKey: Keys.lightensForCamera) as? Bool ?? true
+        lightensForVideo = defaults.object(forKey: Keys.lightensForVideo) as? Bool ?? true
         colorAppBypass = defaults.object(forKey: Keys.colorAppBypass) as? Bool ?? true
         darkroomEnabled = defaults.object(forKey: Keys.darkroomEnabled) as? Bool ?? false
-        weekend = defaults.data(forKey: Keys.weekend)
-            .flatMap { try? JSONDecoder().decode(WeekendSchedule.self, from: $0) } ?? WeekendSchedule()
-        additionalColorApps = defaults.dictionary(forKey: Keys.additionalColorApps) as? [String: String] ?? [:]
-        state = Schedule.state(now: clock(), wake: wake, bed: bed, sunrise: nil, sunset: nil, strength: strength)
+        weekend = Self.load(WeekendSchedule.self, key: Keys.weekend, from: defaults) ?? WeekendSchedule()
+        exceptions = Self.load([AppException].self, key: Keys.exceptions, from: defaults)
+            ?? (defaults.dictionary(forKey: Keys.additionalColorApps) as? [String: String] ?? [:])
+            .map { AppException(id: $0.key, name: $0.value, light: .trueColor) }
+        state = Schedule.state(now: clock(), wake: wake, bed: bed, sunrise: nil, sunset: nil, curve: curve)
         let testing = Self.isRunningTests
         openAtLogin = testing ? false : LoginItem.isRequested
         loginNeedsApproval = !testing && LoginItem.needsApproval
@@ -269,7 +324,7 @@ final class AppModel: ObservableObject {
         }
         observe(workspace, NSWorkspace.didActivateApplicationNotification) { [weak self] in
             guard let self, self.enabled, self.isSetUp,
-                  self.colorApp(self.frontmostApp()) != self.colorAppName else { return }
+                  self.changesTheLight(self.frontmostApp()) else { return }
             self.tick()
         }
         let launchObserver = workspace.addObserver(
@@ -332,10 +387,10 @@ final class AppModel: ObservableObject {
         case .togglePause:
             if isTimedPause {
                 resume()
-                CoalHUD.shared.show(HUDMessage(title: "RESUMED", subtitle: state.phase.title, lit: true))
+                NoteHUD.shared.show(HUDMessage(title: "Resumed", subtitle: state.phase.title))
             } else {
                 pause(hours: 1)
-                CoalHUD.shared.show(HUDMessage(title: "PAUSED", subtitle: "True color for 1 hour", lit: false))
+                NoteHUD.shared.show(HUDMessage(title: "Paused", subtitle: "True color for 1 hour"))
             }
         case .toggleDarkroom:
             toggleDarkroom()
@@ -344,7 +399,7 @@ final class AppModel: ObservableObject {
                 startNightNow()
             } else {
                 endNightNow()
-                CoalHUD.shared.show(HUDMessage(title: "SCHEDULED", subtitle: state.phase.title, lit: true))
+                NoteHUD.shared.show(HUDMessage(title: "Back on schedule", subtitle: state.phase.title))
             }
         case .peekTrueColor:
             break
@@ -354,67 +409,86 @@ final class AppModel: ObservableObject {
     func toggleDarkroom() {
         darkroomEnabled.toggle()
         if darkroomEnabled {
-            CoalHUD.shared.show(HUDMessage(title: "DARKROOM", subtitle: "Pure red, no green or blue", lit: true))
+            NoteHUD.shared.show(HUDMessage(title: "Darkroom", subtitle: "Pure red, no green or blue"))
         } else {
-            showNote(HUDMessage(title: "DARKROOM OFF", subtitle: ControlFormat.kelvin(state.kelvin), lit: isActive), 1.4)
+            showNote(HUDMessage(title: "Darkroom off", subtitle: ControlFormat.kelvin(shownTarget.kelvin)), 1.4)
         }
     }
 
-    // MARK: - Peek and nudges
+    // MARK: - Peek and holds
 
     func setPeekingTrueColor(_ peeking: Bool) {
         guard peeking != peekingTrueColor else { return }
         peekingTrueColor = peeking
         if peeking {
-            CoalHUD.shared.showPersistent(HUDMessage(title: "TRUE COLOR", subtitle: "Release to return", lit: false))
+            NoteHUD.shared.showPersistent(HUDMessage(title: "True color", subtitle: "Release to return"))
         } else {
-            CoalHUD.shared.hide()
+            NoteHUD.shared.hide()
         }
         tick()
     }
 
+    /// One step of scrolling over the menu bar icon.
     func nudgeWarmth(deltaKelvin: Double) {
         guard isActive else { return }
-        manualKelvinOffset = min(1200, max(-1200, manualKelvinOffset + deltaKelvin))
-        tick()
-        let effectiveK = min(Schedule.dayKelvin, max(1200, state.kelvin + manualKelvinOffset))
-        let progress = min(1, max(0, (Schedule.dayKelvin - effectiveK) / (Schedule.dayKelvin - 1200)))
+        let next = min(Schedule.dayKelvin, max(LightCurve.warmest, shownTarget.kelvin + deltaKelvin))
+        setHold(kelvin: next)
         showNote(HUDMessage(
-            title: ControlFormat.kelvin(effectiveK),
-            subtitle: manualKelvinOffset == 0 ? "Scheduled" : "\(ControlFormat.kelvinOffset(manualKelvinOffset)) offset",
-            lit: true,
-            progress: progress
+            title: ControlFormat.kelvin(next), subtitle: "Until \(nextPhaseStart.label)", progress: Warmth.fraction(kelvin: next)
         ), 1.4)
     }
 
     func nudgeDim(delta: Double) {
         guard isActive else { return }
-        manualDimOffset = min(0.35, max(-0.35, manualDimOffset + delta))
-        tick()
-        let effectiveDim = min(1, max(0.2, state.dim + manualDimOffset))
-        CoalHUD.shared.show(HUDMessage(
-            title: "\(Int((effectiveDim * 100).rounded()))%",
-            subtitle: "Brightness",
-            lit: true,
-            progress: effectiveDim
-        ))
+        let next = min(1, max(LightCurve.dimmest, shownTarget.dim + delta))
+        setHold(dim: next)
+        showNote(HUDMessage(
+            title: "\(Int((next * 100).rounded()))%", subtitle: "Brightness", progress: next
+        ), 1.4)
     }
 
-    func resetManualOverride() {
-        manualKelvinOffset = 0
-        manualDimOffset = 0
-        tick()
-    }
-
-    /// The sliders in Settings. The same nudges scrolling on the menu bar icon makes, without the note on screen.
-    func setNudge(kelvin: Double? = nil, dim: Double? = nil) {
+    /// Holds a warmth, a brightness or both until the next part of the day. `tracking` while a drag goes on.
+    func setHold(kelvin: Double? = nil, dim: Double? = nil, tracking: Bool = false) {
+        guard ownsScreen else { return }
+        var next = hold ?? LightHold(phase: state.phase)
         if let kelvin {
-            manualKelvinOffset = min(1200, max(-1200, kelvin))
+            next.kelvin = min(Schedule.dayKelvin, max(LightCurve.warmest, kelvin))
         }
         if let dim {
-            manualDimOffset = min(0.35, max(-0.35, dim))
+            next.dim = min(1, max(LightCurve.dimmest, dim))
         }
+        preview = nil
+        hold = next
+        isTracking = tracking
         tick()
+        isTracking = false
+    }
+
+    /// Back to the schedule.
+    func endHold() {
+        guard hold != nil else { return }
+        hold = nil
+        tick()
+    }
+
+    /// What the main display is asked for, whatever a preview shows.
+    var shownTarget: DisplayEngine.Target {
+        displayManager.displays.first.flatMap { displayTargets[$0.id] } ?? currentPlan.base
+    }
+
+    /// The light without the user's hold.
+    var scheduledTarget: DisplayEngine.Target {
+        plan(hold: nil).base
+    }
+
+    var nextPhaseStart: ClockTime {
+        let plan = state.plan
+        switch state.phase {
+        case .morning: return plan.morningEnd
+        case .day: return plan.eveningStart
+        case .evening: return plan.bed
+        case .night: return plan.wake
+        }
     }
 
     /// Off, paused, over a color app, or while true color is held: the screen isn't Ember's to try a light on.
@@ -474,6 +548,7 @@ final class AppModel: ObservableObject {
         guard enabled, isSetUp,
               let until = Schedule.nextWake(after: now, wake: wake, calendar: calendar) else { return false }
         preview = nil
+        hold = nil
         pausedUntil = nil
         nightUntil = until
         tick()
@@ -483,7 +558,7 @@ final class AppModel: ObservableObject {
     /// With a note on screen, but only when night light is really on.
     private func startNightNow() {
         if nightNow(now: clock()) {
-            showNote(HUDMessage(title: "NIGHT LIGHT", subtitle: "Until \(wake.label)", lit: true), 1.4)
+            showNote(HUDMessage(title: "Night light", subtitle: "Until \(wake.label)"), 1.4)
         }
     }
 
@@ -493,8 +568,17 @@ final class AppModel: ObservableObject {
         tick()
     }
 
+    /// The pause button, for as long as Settings says.
+    func pause() {
+        switch pauseLength {
+        case .hour: pause(hours: 1)
+        case .morning: pauseUntilMorning(now: clock())
+        }
+    }
+
     func pause(hours: Double) {
         preview = nil
+        hold = nil
         nightUntil = nil
         pausedUntil = clock().addingTimeInterval(hours * 3600)
         tick()
@@ -511,6 +595,7 @@ final class AppModel: ObservableObject {
         }
         guard let until = nextSunrise ?? Schedule.nextWake(after: now, wake: wake, calendar: calendar) else { return }
         preview = nil
+        hold = nil
         nightUntil = nil
         pausedUntil = until
         tick()
@@ -521,27 +606,49 @@ final class AppModel: ObservableObject {
         tick()
     }
 
-    // MARK: - Color apps
+    // MARK: - Apps
 
-    func addColorApp(bundleID: String, name: String) {
-        guard !ColorApps.matches(bundleID: bundleID, additional: additionalColorApps) else { return }
-        additionalColorApps[bundleID] = name
-        saveColorApps()
+    func setLight(_ light: AppLight, forApp id: String, name: String) {
+        let entry = AppException(id: id, name: name, light: light)
+        if light == defaultLight(forApp: id), ColorApps.isBuiltIn(id) {
+            exceptions.removeAll { $0.id == id }
+        } else if let index = exceptions.firstIndex(where: { $0.id == id }) {
+            exceptions[index] = entry
+        } else {
+            exceptions.append(entry)
+        }
+        saveExceptions()
     }
 
-    func removeColorApp(bundleID: String) {
-        guard additionalColorApps.removeValue(forKey: bundleID) != nil else { return }
-        saveColorApps()
+    func removeException(_ id: String) {
+        guard exceptions.contains(where: { $0.id == id }) else { return }
+        exceptions.removeAll { $0.id == id }
+        saveExceptions()
     }
 
-    private func saveColorApps() {
-        defaults.set(additionalColorApps, forKey: Keys.additionalColorApps)
+    func light(forApp id: String) -> AppLight {
+        exceptions.first { $0.id == id }?.light ?? defaultLight(forApp: id)
+    }
+
+    private func defaultLight(forApp id: String) -> AppLight {
+        ColorApps.isBuiltIn(id) ? .trueColor : .schedule
+    }
+
+    private func saveExceptions() {
+        save(exceptions, key: Keys.exceptions)
         tick()
     }
 
-    private func colorApp(_ app: NSRunningApplication?) -> String? {
-        guard colorAppBypass else { return nil }
-        return ColorApps.match(app, additional: additionalColorApps)
+    private func exception(for app: NSRunningApplication?) -> AppException? {
+        guard colorAppBypass, let id = app?.bundleIdentifier else { return nil }
+        let light = light(forApp: id)
+        return light == .schedule ? nil : AppException(id: id, name: app?.localizedName ?? id, light: light)
+    }
+
+    private func changesTheLight(_ app: NSRunningApplication?) -> Bool {
+        let next = exception(for: app)
+        return (next?.light == .trueColor ? next?.name : nil) != colorAppName
+            || (next?.light == .trueColor ? nil : next) != warmthApp
     }
 
     // MARK: - Login item
@@ -581,7 +688,7 @@ final class AppModel: ObservableObject {
         guard ownsScreen else { return }
         let plan = state.plan
         let p = min(1, max(0, progress))
-        let next = Schedule.state(elapsed: p * plan.awakeMinutes, plan: plan, strength: strength)
+        let next = Schedule.state(elapsed: p * plan.awakeMinutes, plan: plan, curve: curve)
         preview = next
         previewMinute = minute
         if !skipsDisplays {
@@ -654,7 +761,7 @@ final class AppModel: ObservableObject {
         }
         guard isActive else {
             leavePlan()
-            fader.release(animated: !woke)
+            fader.release(animated: !woke, seconds: fadeSpeed.seconds(for: .standard))
             return
         }
         keepOtherTintsOff()
@@ -689,9 +796,14 @@ final class AppModel: ObservableObject {
         if let nightUntil, nightUntil <= now {
             self.nightUntil = nil
         }
-        let nextColor = colorApp(app)
+        let front = exception(for: app)
+        let nextColor = front?.light == .trueColor ? front?.name : nil
         if colorAppName != nextColor {
             colorAppName = nextColor
+        }
+        let nextWarmth = front?.light == .trueColor ? nil : front
+        if warmthApp != nextWarmth {
+            warmthApp = nextWarmth
         }
         let nextSolar = solarCache.events(
             on: now,
@@ -708,18 +820,21 @@ final class AppModel: ObservableObject {
             bed: effectiveTimes.bed,
             sunrise: solar?.sunrise,
             sunset: solar?.sunset,
-            strength: strength
+            curve: curve
         )
         if nightUntil != nil, nextState.phase != .night {
             // Bedtime's light on today's plan: the night temperature and dim.
-            nextState = Schedule.state(elapsed: nextState.plan.awakeMinutes, plan: nextState.plan, strength: strength)
+            nextState = Schedule.state(elapsed: nextState.plan.awakeMinutes, plan: nextState.plan, curve: curve)
         }
         if state != nextState {
             state = nextState
         }
+        if let hold, hold.phase != nextState.phase {
+            self.hold = nil
+        }
         let nextOverride = ContextMonitor.resolveOverride(
-            cameraActive: contextMonitor.isCameraActive,
-            cinemaApp: contextMonitor.activeCinemaApp,
+            cameraActive: lightensForCamera && contextMonitor.isCameraActive,
+            cinemaApp: lightensForVideo ? contextMonitor.activeCinemaApp : nil,
             currentPhase: state.phase
         )
         if activeContextOverride != nextOverride {
@@ -742,25 +857,34 @@ final class AppModel: ObservableObject {
 
     private func updateBypass(frontmost app: NSRunningApplication?) {
         let displayIDs = displayManager.displays.map(\.id)
-        if isSetUp, enabled, colorAppName != nil {
+        var hosts: Set<CGDirectDisplayID> = []
+        if isSetUp, enabled, colorAppName != nil || warmthApp != nil {
             // Only the displays the app has a window on. When none are known, every display.
-            let hosts = displaysShowing(app)
-            bypassedDisplayIDs = hosts.isEmpty ? Set(displayIDs) : hosts.intersection(displayIDs)
-        } else {
-            bypassedDisplayIDs = []
+            let showing = displaysShowing(app)
+            hosts = showing.isEmpty ? Set(displayIDs) : showing.intersection(displayIDs)
         }
+        bypassedDisplayIDs = colorAppName != nil ? hosts : []
+        warmthAppDisplayIDs = warmthApp != nil ? hosts : []
     }
 
     private var currentPlan: LightPlan {
+        plan(hold: hold)
+    }
+
+    private func plan(hold: LightHold?) -> LightPlan {
         LightPlan.make(
             state: state,
-            lux: ambientSensor.lux,
+            lux: usesRoomLight ? ambientSensor.lux : nil,
             context: activeContextOverride,
-            kelvinOffset: manualKelvinOffset,
-            dimOffset: manualDimOffset,
+            hold: hold,
             darkroom: darkroomEnabled,
             trueColor: !isActive || peekingTrueColor,
-            displays: Dictionary(uniqueKeysWithValues: displayManager.displays.map { ($0.id, bypassedDisplayIDs.contains($0.id)) })
+            displays: Dictionary(uniqueKeysWithValues: displayManager.displays.map { display in
+                if bypassedDisplayIDs.contains(display.id) {
+                    return (display.id, .trueColor)
+                }
+                return (display.id, warmthAppDisplayIDs.contains(display.id) ? warmthApp?.light ?? .schedule : .schedule)
+            })
         )
     }
 
@@ -776,17 +900,20 @@ final class AppModel: ObservableObject {
         var bypassed: Set<CGDirectDisplayID>
         /// Plugging one in or out is a new look too.
         var displays: [CGDirectDisplayID]
-        var strength: NightStrength
+        var curve: LightCurve
         var nightNow: Bool
-        var kelvinOffset: Double
-        var dimOffset: Double
+        var warmthApp: AppLight?
+        var warmed: Set<CGDirectDisplayID>
+        var hold: LightHold?
 
         func transition(from last: Look?) -> DisplayEngine.TransitionStyle {
             guard let last else { return peeking ? .peek : .standard }
             if peeking != last.peeking {
                 return .peek
             }
-            if darkroom != last.darkroom || context != last.context || colorApp != last.colorApp || bypassed != last.bypassed {
+            if darkroom != last.darkroom || context != last.context || colorApp != last.colorApp || bypassed != last.bypassed
+                || warmthApp != last.warmthApp || warmed != last.warmed || hold != last.hold
+            {
                 return .modeSwitch
             }
             return .standard
@@ -804,10 +931,11 @@ final class AppModel: ObservableObject {
             colorApp: colorAppName,
             bypassed: bypassedDisplayIDs,
             displays: displayManager.displays.map(\.id),
-            strength: strength,
+            curve: curve,
             nightNow: nightUntil != nil,
-            kelvinOffset: manualKelvinOffset,
-            dimOffset: manualDimOffset
+            warmthApp: warmthApp?.light,
+            warmed: warmthAppDisplayIDs,
+            hold: hold
         )
         var style = DisplayEngine.TransitionStyle.standard
         var isOverdue = false
@@ -830,14 +958,15 @@ final class AppModel: ObservableObject {
         let isNeutral = !targets.isEmpty && targets.values.allSatisfy { $0 == .neutral }
         let base = isNeutral ? .neutral : plan.base
         let perDisplay = isNeutral ? [:] : targets
-        if woke || isOverdue {
+        if woke || isOverdue || isTracking {
             fader.snap(base, perDisplay: perDisplay)
         } else {
-            fadeEnds = ProcessInfo.processInfo.systemUptime + style.duration + 0.5
+            let seconds = fadeSpeed.seconds(for: style)
+            fadeEnds = ProcessInfo.processInfo.systemUptime + seconds + 0.5
             if isFading {
                 framesSent += 1
             }
-            fader.show(base, perDisplay: perDisplay, style: style)
+            fader.show(base, perDisplay: perDisplay, seconds: seconds)
         }
     }
 
@@ -947,9 +1076,10 @@ final class AppModel: ObservableObject {
         let scheduled = Schedule.nextUpdate(after: now, plan: state.plan, active: isActive, pausedUntil: pausedUntil)
         // Nobody says when a window opens, moves or closes. While there is a tint to keep off a color app, its windows are looked up.
         let hasTint = !DisplayEngine.isNeutral(plan.base)
-        let windows = isActive && hasTint && !bypassedDisplayIDs.isEmpty ? now.addingTimeInterval(2) : nil
+        let looksForWindows = hasTint && !bypassedDisplayIDs.isEmpty || !warmthAppDisplayIDs.isEmpty && displayManager.displays.count > 1
+        let windows = isActive && looksForWindows ? now.addingTimeInterval(2) : nil
         // `show` lets a fade run out although the light has moved on by a hair since. This brings the rest.
-        let rest = isFading ? now.addingTimeInterval(DisplayEngine.TransitionStyle.standard.duration) : nil
+        let rest = isFading ? now.addingTimeInterval(fadeSpeed.seconds(for: .standard)) : nil
         let next = [scheduled, pausedUntil, nightUntil, windows, rest].compactMap { $0 }.min()
         if let timer, timer.isValid, let next, abs(timer.fireDate.timeIntervalSince(next)) < 0.1 {
             return
@@ -975,6 +1105,16 @@ final class AppModel: ObservableObject {
         })
     }
 
+    private func save<T: Encodable>(_ value: T, key: String) {
+        if let data = try? JSONEncoder().encode(value) {
+            defaults.set(data, forKey: key)
+        }
+    }
+
+    private static func load<T: Decodable>(_ type: T.Type, key: String, from defaults: UserDefaults) -> T? {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(type, from: $0) }
+    }
+
     private func persistClock(_ time: ClockTime, key: String) {
         defaults.set(time.minutes, forKey: key)
     }
@@ -987,7 +1127,16 @@ final class AppModel: ObservableObject {
         static let colorAppBypass = "colorAppBypass"
         static let darkroomEnabled = "darkroomEnabled"
         static let weekend = "ember.rhythm.weekend"
+        /// Read once, for what it held before 0.11.
         static let additionalColorApps = "additionalColorApps"
+        static let exceptions = "appExceptions"
+        static let curve = "lightCurve"
+        static let fadeSpeed = "fadeSpeed"
+        static let pauseLength = "pauseLength"
+        static let usesRoomLight = "usesRoomLight"
+        static let lightensForCamera = "lightensForCamera"
+        static let lightensForVideo = "lightensForVideo"
+        static let menuBarStyle = "menuBarStyle"
         static let didShowSetup = "didShowSetup"
     }
 }

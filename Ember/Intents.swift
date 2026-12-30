@@ -64,7 +64,7 @@ struct SetNightLightIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        try AppModel.running().strength = strength
+        try AppModel.running().curve.use(strength)
         return .result()
     }
 }

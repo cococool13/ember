@@ -4,31 +4,28 @@ import SwiftUI
 struct HUDMessage: Equatable, Sendable {
     var title: String
     var subtitle: String?
-    var lit: Bool
     var progress: Double?
 
     init(
         title: String,
         subtitle: String? = nil,
-        lit: Bool = true,
         progress: Double? = nil
     ) {
         self.title = title
         self.subtitle = subtitle
-        self.lit = lit
         self.progress = progress
     }
 }
 
-/// Quiet, non-activating Coal HUD pill shown near bottom-center of the active
+/// Quiet, non-activating note shown near bottom-center of the active
 /// display for hotkey feedback, warmth scrubbing, and hold-to-peek confirmation.
 @MainActor
-final class CoalHUD {
-    static let shared = CoalHUD()
+final class NoteHUD {
+    static let shared = NoteHUD()
 
     private let state = HUDState()
     private var panel: HUDPanel?
-    private var hostingController: NSHostingController<CoalHUDView>?
+    private var hostingController: NSHostingController<NoteHUDView>?
     private var hideTask: Task<Void, Never>?
     private var generation = 0
 
@@ -96,8 +93,8 @@ final class CoalHUD {
         hostingController.view.layoutSubtreeIfNeeded()
         let fitted = hostingController.view.fittingSize
         let size = NSSize(
-            width: min(max(ceil(fitted.width), 148), 320),
-            height: max(ceil(fitted.height), 44)
+            width: min(ceil(fitted.width), 320),
+            height: ceil(fitted.height)
         )
         panel.setContentSize(size)
         position(panel, size: size)
@@ -133,7 +130,7 @@ final class CoalHUD {
     private func preparePanelIfNeeded() {
         guard panel == nil else { return }
 
-        let host = NSHostingController(rootView: CoalHUDView(state: state))
+        let host = NSHostingController(rootView: NoteHUDView(state: state))
         host.view.wantsLayer = true
         host.view.layer?.backgroundColor = NSColor.clear.cgColor
 
@@ -152,7 +149,7 @@ final class CoalHUD {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        // Coal in either system appearance. A light material behind it would show through.
+        // Dark in either appearance, to stay legible over any window.
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.hasShadow = true
         panel.hidesOnDeactivate = false
@@ -184,77 +181,39 @@ final class HUDState: ObservableObject {
     @Published var shown = false
 }
 
-struct CoalHUDView: View {
+struct NoteHUDView: View {
     @ObservedObject var state: HUDState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var cornerRadius: CGFloat {
-        state.message.progress == nil ? 22 : 16
-    }
-
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-
+        let look = Look.dark
+        let shape = RoundedRectangle(cornerRadius: ShadePanel.radius, style: .continuous)
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                EmberMark(lit: state.message.lit)
-                    .frame(width: 20, height: 20)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(state.message.title)
-                        .emberLabel(12)
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.ashInk)
-                        .lineLimit(1)
-
-                    if let subtitle = state.message.subtitle, !subtitle.isEmpty {
-                        Text(subtitle)
-                            .emberReading(10)
-                            .foregroundStyle(Theme.ash2)
-                            .lineLimit(1)
-                    }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(state.message.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(look.ink)
+                if let subtitle = state.message.subtitle, !subtitle.isEmpty {
+                    Text(subtitle).font(.system(size: 11)).foregroundStyle(look.quiet)
                 }
             }
-
+            .monospacedDigit().lineLimit(1)
             if let progress = state.message.progress {
-                ProgressHairline(progress: progress)
+                GeometryReader { proxy in
+                    Capsule().fill(look.ink.opacity(0.16))
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(look.ink).frame(width: max(2, proxy.size.width * min(1, max(0, progress))))
+                        }
+                }
+                .frame(height: 2)
             }
         }
-        // One width for every step of a scrub. Sized to its text, the pill would shift sideways with each digit.
-        .frame(width: state.message.progress == nil ? nil : 168, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
-        .fixedSize(horizontal: true, vertical: true)
-        .background(PanelMaterial(surface: Theme.coal, opacity: 0.92))
-        .clipShape(shape)
-        .overlay(
-            shape.strokeBorder(Theme.steel, lineWidth: Theme.hairline)
-        )
+        // One width for every step of a scrub. Sized to its text, the note would shift sideways with each digit.
+        .frame(width: state.message.progress == nil ? nil : 148, alignment: .leading)
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .fixedSize()
+        .background(look.ground, in: shape)
+        .overlay(shape.strokeBorder(.white.opacity(0.1), lineWidth: 0.5))
         .scaleEffect(reduceMotion ? 1 : (state.shown ? 1 : 0.97))
         .offset(y: reduceMotion ? 0 : (state.shown ? 0 : 4))
-        .preferredColorScheme(.dark)
-    }
-}
-
-private struct ProgressHairline: View {
-    var progress: Double
-
-    private var clamped: CGFloat {
-        CGFloat(min(1, max(0, progress)))
-    }
-
-    var body: some View {
-        GeometryReader { proxy in
-            let bar = Capsule(style: .circular)
-            ZStack(alignment: .leading) {
-                bar
-                    .fill(Theme.steel)
-                bar
-                    .fill(Theme.ember)
-                    .frame(width: max(2, proxy.size.width * clamped))
-            }
-        }
-        .frame(height: 2)
     }
 }
 

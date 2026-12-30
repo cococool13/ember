@@ -42,10 +42,10 @@ enum DisplayEngine {
     /// Context-aware transition cadence: snappy for Peek,
     /// luxurious for scheduled/mode switches, brisk for quit.
     enum TransitionStyle: Sendable {
-        case standard    // 1.8s: schedule, pause/resume, enable/disable
-        case modeSwitch  // 0.75s: Darkroom, Night Now, Camera-safe, Cinema, Color app bypass
-        case peek        // 0.26s: Hold-to-peek true color
-        case quit        // 0.60s: App termination
+        case standard // 1.8s: schedule, pause/resume, enable/disable
+        case modeSwitch // 0.75s: Darkroom, Night Now, Camera-safe, Cinema, Color app bypass
+        case peek // 0.26s: Hold-to-peek true color
+        case quit // 0.60s: App termination
 
         var duration: TimeInterval {
             switch self {
@@ -399,7 +399,7 @@ enum DisplayEngine {
 /// so the ramp is as smooth as the screen can show.
 @MainActor
 final class DisplayFader {
-    static let fadeSeconds: TimeInterval = 1.8
+    nonisolated static let fadeSeconds: TimeInterval = 1.8
     /// Quitting should not keep the user waiting; this is still slow enough
     /// that the screen reads as easing out, not snapping.
     static let quitSeconds: TimeInterval = 0.6
@@ -416,11 +416,11 @@ final class DisplayFader {
     private let applyFrame: (DisplayEngine.Target, [CGDirectDisplayID: DisplayEngine.Target]?) -> Void
 
     init(apply: @escaping (DisplayEngine.Target) -> Void = { DisplayEngine.apply($0) }) {
-        self.applyFrame = { target, _ in apply(target) }
+        applyFrame = { target, _ in apply(target) }
     }
 
     init(applyMultiDisplay: @escaping (DisplayEngine.Target, [CGDirectDisplayID: DisplayEngine.Target]?) -> Void) {
-        self.applyFrame = applyMultiDisplay
+        applyFrame = applyMultiDisplay
     }
 
     /// Quintic C² smootherstep (zero velocity and zero acceleration at t=0 and t=1)
@@ -433,7 +433,7 @@ final class DisplayFader {
     func show(
         _ target: DisplayEngine.Target,
         perDisplay: [CGDirectDisplayID: DisplayEngine.Target] = [:],
-        style: DisplayEngine.TransitionStyle = .standard
+        seconds: TimeInterval = fadeSeconds
     ) {
         let target = DisplayEngine.isNeutral(target) ? .neutral : target
         let normalizedPerDisplay = perDisplay.mapValues { DisplayEngine.isNeutral($0) ? .neutral : $0 }
@@ -447,7 +447,7 @@ final class DisplayFader {
                 to: target,
                 fromPerDisplay: [:],
                 toPerDisplay: normalizedPerDisplay,
-                seconds: style.duration
+                seconds: seconds
             )
             return
         }
@@ -466,7 +466,7 @@ final class DisplayFader {
                 to: target,
                 fromPerDisplay: shownPerDisplay,
                 toPerDisplay: normalizedPerDisplay,
-                seconds: style.duration
+                seconds: seconds
             )
         }
     }
@@ -483,9 +483,9 @@ final class DisplayFader {
 
     /// Return the display to the system profile. Animated when Ember was
     /// coloring the screen; immediate otherwise.
-    func release(animated: Bool, style: DisplayEngine.TransitionStyle = .standard) {
+    func release(animated: Bool, seconds: TimeInterval = fadeSeconds) {
         if animated {
-            show(.neutral, perDisplay: [:], style: style)
+            show(.neutral, perDisplay: [:], seconds: seconds)
         } else {
             snap(.neutral, perDisplay: [:])
         }

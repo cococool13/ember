@@ -125,13 +125,13 @@ final class IdleBenchmarkTests: XCTestCase {
             result.cpu += cpuMilliseconds() - start
             let state = Schedule.state(
                 now: time, wake: model.wake, bed: model.bed, sunrise: model.solar?.sunrise, sunset: model.solar?.sunset,
-                strength: model.strength
+                curve: model.curve
             )
             let plan = LightPlan.make(
-                state: state, lux: model.ambientSensor.lux, context: .none, kelvinOffset: 0, dimOffset: 0, darkroom: false,
-                trueColor: false, displays: [1: false]
+                state: state, lux: model.ambientSensor.lux, context: .none, hold: nil, darkroom: false,
+                trueColor: false, displays: [1: .schedule]
             )
-            result.offPlan = max(result.offPlan, try XCTUnwrap(model.displayTargets[1]).distance(to: XCTUnwrap(plan.displays[1])))
+            result.offPlan = try max(result.offPlan, XCTUnwrap(model.displayTargets[1]).distance(to: XCTUnwrap(plan.displays[1])))
         }
         return result
     }

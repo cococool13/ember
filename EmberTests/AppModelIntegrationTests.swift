@@ -49,7 +49,7 @@ final class AppModelIntegrationTests: XCTestCase {
     // MARK: - Room light
 
     /// Ticks are counted by `frontmostApp`, which each one asks once.
-    func testRoomLightTicksOnlyWhenItMovesTheScreen() throws {
+    func testRoomLightTicksOnlyWhenItMovesTheScreen() {
         for (date, phase) in [(at(7, 10), Phase.morning), (at(13), .day), (at(21), .evening), (at(23, 30), .night)] {
             let model = makeModel()
             model.wireSubsystems()
@@ -303,7 +303,7 @@ final class AppModelIntegrationTests: XCTestCase {
         model.writeFrame = { _, _ in }
         model.screenParametersChanged()
         Thread.sleep(forTimeInterval: 0.15)
-        model.strength = .deep
+        model.curve.use(.deep)
         wait(0.1)
         XCTAssertGreaterThan(try XCTUnwrap(model.fader.shownPerDisplay[id]).distance(to: XCTUnwrap(model.displayTargets[id])), 12)
         model.screenParametersChanged()
@@ -356,22 +356,68 @@ final class AppModelIntegrationTests: XCTestCase {
         }
     }
 
-    // MARK: - Nudges and weekends
+    // MARK: - Holds, apps and weekends
 
-    func testTheSlidersInSettingsMoveTheLightWithinTheirRangeAndWithoutANote() {
-        var notes = 0
-        let model = makeModel { $0.showNote = { _, _ in notes += 1 } }
-        tick(model, at: at(23, 30))
-        model.setNudge(kelvin: 400)
-        XCTAssertEqual(model.displayTargets[1], DisplayEngine.Target(kelvin: 2200, dim: 0.55))
-        model.setNudge(dim: 0.1)
-        XCTAssertEqual(model.manualKelvinOffset, 400, "one slider leaves the other alone")
-        XCTAssertEqual(model.displayTargets[1]?.dim ?? 0, 0.65, accuracy: 1e-9)
-        model.setNudge(kelvin: 9000, dim: -9)
-        XCTAssertEqual(model.manualKelvinOffset, 1200); XCTAssertEqual(model.manualDimOffset, -0.35)
-        model.resetManualOverride()
+    func testAHoldLastsUntilTheNextPartOfTheDay() {
+        let model = makeModel()
+        tick(model, at: at(20, 30))
+        model.setHold(kelvin: 4000, tracking: true)
+        XCTAssertEqual(model.displayTargets[1]?.kelvin, 4000)
+        XCTAssertEqual(model.fader.shownPerDisplay[1]?.kelvin, 4000, "under a drag there is no fade")
+        XCTAssertEqual(model.displayTargets[1]?.dim ?? 0, model.state.dim, accuracy: 1e-9, "brightness stays with the schedule")
+        tick(model, at: at(22, 59))
+        XCTAssertEqual(model.displayTargets[1]?.kelvin, 4000)
+        tick(model, at: at(23, 1))
+        XCTAssertNil(model.hold)
         XCTAssertEqual(model.displayTargets[1], DisplayEngine.Target(kelvin: 1800, dim: 0.55))
-        XCTAssertEqual(notes, 0)
+    }
+
+    func testAHoldStaysInRangeAndEndsWithAPause() {
+        let model = makeModel()
+        tick(model, at: at(23, 30))
+        model.setHold(kelvin: 99, dim: -3)
+        XCTAssertEqual(model.displayTargets[1], DisplayEngine.Target(kelvin: 1200, dim: 0.2))
+        model.endHold()
+        XCTAssertEqual(model.displayTargets[1], DisplayEngine.Target(kelvin: 1800, dim: 0.55))
+        model.setHold(kelvin: 3000)
+        model.pause(hours: 1)
+        XCTAssertNil(model.hold)
+        model.setHold(kelvin: 3000)
+        XCTAssertNil(model.hold, "a paused screen isn't Ember's")
+    }
+
+    func testAnAppGetsItsOwnWarmthOnItsOwnDisplay() {
+        let defaults = makeDefaults()
+        let model = makeModel(defaults: defaults)
+        model.displayManager.setDisplaysForTesting([1, 2].map { id in
+            ManagedDisplay(id: id, uuid: "\(id)", name: "\(id)", isBuiltIn: id == 1, profileName: "sRGB", supportsHardwareBrightness: false, primaries: .sRGB)
+        })
+        let host = Bundle.main.bundleIdentifier ?? ""
+        model.frontmostApp = { .current }
+        model.displaysShowing = { _ in [2] }
+        model.setLight(.warmth(3400), forApp: host, name: "Host")
+        tick(model, at: at(23, 30))
+        XCTAssertEqual(model.displayTargets[1], DisplayEngine.Target(kelvin: 1800, dim: 0.55))
+        XCTAssertEqual(model.displayTargets[2], DisplayEngine.Target(kelvin: 3400, dim: 0.55))
+        tick(model, at: at(12, day: 1))
+        XCTAssertEqual(model.displayTargets[1], .neutral)
+        XCTAssertEqual(model.displayTargets[2], DisplayEngine.Target(kelvin: 3400, dim: 1), "by day as well")
+        model.colorAppBypass = false
+        XCTAssertEqual(model.displayTargets[2], .neutral)
+        model.colorAppBypass = true
+        model.removeException(host)
+        XCTAssertEqual(model.displayTargets[2], .neutral)
+        model.setLight(.warmth(2000), forApp: host, name: "Host")
+        XCTAssertEqual(AppModel(defaults: defaults).light(forApp: host), .warmth(2000))
+    }
+
+    func testAFadeTakesAsLongAsAsked() {
+        XCTAssertEqual(FadeSpeed.smooth.seconds(for: .standard), 1.8, "what it always was")
+        XCTAssertEqual(FadeSpeed.quick.seconds(for: .standard), 0.63, accuracy: 1e-9)
+        for speed in FadeSpeed.allCases {
+            XCTAssertEqual(speed.seconds(for: .peek), 0.26)
+            XCTAssertEqual(speed.seconds(for: .quit), 0.6)
+        }
     }
 
     func testWeekendTimesAreSavedAndUsedOnTheWeekendOnly() {
@@ -438,7 +484,7 @@ final class AppModelIntegrationTests: XCTestCase {
         let model = AppModel(defaults: defaults, licenseLocked: !isLicensed, clock: { [unowned self] in self.time })
         model.frontmostApp = { nil }
         model.displayManager.setDisplaysForTesting(displays ?? [display(1)])
-        model.addColorApp(bundleID: hostID, name: "Host")
+        model.setLight(.trueColor, forApp: hostID, name: "Host")
         prepare(model)
         model.skipsDisplays = false
         return model

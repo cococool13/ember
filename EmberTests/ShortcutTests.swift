@@ -30,27 +30,23 @@ final class ShortcutTests: XCTestCase {
     // MARK: - HUDMessage
 
     func testHUDMessageCreation() {
-        let simple = HUDMessage(title: "PAUSED")
-        XCTAssertEqual(simple.title, "PAUSED")
+        let simple = HUDMessage(title: "Paused")
+        XCTAssertEqual(simple.title, "Paused")
         XCTAssertNil(simple.subtitle)
-        XCTAssertTrue(simple.lit)
         XCTAssertNil(simple.progress)
 
         let detailed = HUDMessage(
             title: "2,200 K",
             subtitle: "Pure red · 45%",
-            lit: false,
             progress: 0.45
         )
         XCTAssertEqual(detailed.title, "2,200 K")
         XCTAssertEqual(detailed.subtitle, "Pure red · 45%")
-        XCTAssertFalse(detailed.lit)
         XCTAssertEqual(detailed.progress, 0.45)
 
         let copy = HUDMessage(
             title: "2,200 K",
             subtitle: "Pure red · 45%",
-            lit: false,
             progress: 0.45
         )
         XCTAssertEqual(detailed, copy)
