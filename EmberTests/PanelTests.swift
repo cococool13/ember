@@ -54,6 +54,27 @@ final class PanelTests: XCTestCase {
         }
     }
 
+    /// A `Canvas` or a shader in there starts a GPU renderer, and that takes 200 MB for a second.
+    @MainActor
+    func testSettingsOpenWithoutTheGPU() {
+        func megabytes() -> Double {
+            var info = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+            _ = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                    task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+                }
+            }
+            return Double(info.phys_footprint) / 1_048_576
+        }
+        let settings = SettingsWindow(model: makeModel())
+        let before = megabytes()
+        settings.show()
+        RunLoop.main.run(until: Date() + 0.5)
+        XCTAssertLessThan(megabytes() - before, 100)
+        NSApp.windows.first { $0.title == "Ember Settings" && $0.isVisible }?.close()
+    }
+
     @MainActor
     func testPanelReopenLatencyAndScrubCleanup() {
         let model = makeModel()
