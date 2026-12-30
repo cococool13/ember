@@ -4,6 +4,9 @@
 site/appcast.xml must exist: Sparkle clients read it, and a deploy without it removes the live feed.
 Allowed under site/downloads: Ember.dmg, and the files the feed's enclosures point at: <version>/Ember.dmg
 and the deltas next to it (each must exist and match the feed's length).
+
+Deltas need a Content-Type in site/_headers. Cloudflare sends none for .delta, and without one macOS drops the
+file's name, so Sparkle cannot unpack it and downloads everything instead.
 """
 import pathlib
 import sys
@@ -15,6 +18,9 @@ downloads = site / 'downloads'
 allowed = {'Ember.dmg', '.gitkeep'}
 appcast = site / 'appcast.xml'
 problems = []
+headers = site / '_headers'
+rules = headers.read_text().split('\n\n') if headers.is_file() else []
+typed = any(rule.startswith('/downloads/*\n') and 'Content-Type: application/octet-stream' in rule for rule in rules)
 if not appcast.is_file():
     problems.append('site/appcast.xml is missing; copy dist/appcast.xml from scripts/make-appcast-item.sh')
 else:
@@ -33,6 +39,8 @@ else:
             problems.append(f'appcast.xml enclosure needs a /downloads/ url and a length: {enclosure_tag.attrib}')
             continue
         url = path.removeprefix('/downloads/')
+        if url.endswith('.delta') and not typed:
+            problems.append(f'downloads/{url} needs "Content-Type: application/octet-stream" in site/_headers')
         allowed.add(url)
         enclosure = downloads / url
         if not enclosure.is_file():
