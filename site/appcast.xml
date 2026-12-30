@@ -10,14 +10,14 @@
     <description>Ember updates</description>
     <language>en</language>
     <item>
-      <title>Ember 0.11.2</title>
-      <pubDate>Wed, 30 Dec 2026 04:01:04 +0000</pubDate>
-      <sparkle:version>19</sparkle:version>
-      <sparkle:shortVersionString>0.11.2</sparkle:shortVersionString>
+      <title>Ember 0.12.0</title>
+      <pubDate>Wed, 30 Dec 2026 15:01:42 +0000</pubDate>
+      <sparkle:version>20</sparkle:version>
+      <sparkle:shortVersionString>0.12.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <enclosure url="https://ember.cohencool.workers.dev/downloads/0.11.2/Ember.dmg" length="4063421" type="application/octet-stream" sparkle:edSignature="T7Kv6nBqwXqm90wKrVHeT7z5ivcwvQRPnJlrh4LJ/Wb8ea7tun9OaZQHgIRMtPY5nuykNk2St5vlxmD4a/7mDQ=="/>
+      <enclosure url="https://ember.cohencool.workers.dev/downloads/0.12.0/Ember.dmg" length="4063933" type="application/octet-stream" sparkle:edSignature="GFLk51ogsJnGp/or7KZRaeaLWcKk2Rkyd+xkEFImdN2I7e4EvGXL1wr+FJIyQ5ykZR+PVOC2+n4gYcqrqITPAg=="/>
       <sparkle:deltas>
-        <enclosure url="https://ember.cohencool.workers.dev/downloads/0.11.2/from-18.delta" sparkle:deltaFrom="18" length="264782" type="application/octet-stream" sparkle:edSignature="wAnCcmNrBzhSuTChX6XNyUCE7yl4llQZwb9p0AwcxdbmLNjfdBU195DPPViCBRDCGp+0hbppY88b3OXvA5NUCg=="/>
+        <enclosure url="https://ember.cohencool.workers.dev/downloads/0.12.0/from-19.delta" sparkle:deltaFrom="19" length="410710" type="application/octet-stream" sparkle:edSignature="cYZB4joku/NkcUVlrHvXezucimjZznlT3gQn9XlDSNLBSsvk7nmrc7Dvzg5EaWxMkyqZ01U+CZE2JAhgWbgTBw=="/>
       </sparkle:deltas>
     </item>
   </channel>
