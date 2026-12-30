@@ -229,7 +229,7 @@ final class ScreenRenderTests: XCTestCase {
     }
 
     func testSetupAndLicenseAreDrawn() throws {
-        let licensing = Licensing(config: LicensingConfig(appID: "ember-render-tests", appName: "Ember"))
+        let licensing = Licensing(config: LicensingConfig(appID: "ember-render-tests", appName: "Ember", plans: [.init("Buy for $9")]))
         for (look, appearance) in looks {
             for isInstalled in [true, false] {
                 let stage = setup(isInstalled: isInstalled, appearance: appearance)
@@ -237,7 +237,7 @@ final class ScreenRenderTests: XCTestCase {
             }
             let view = LicenseView(licensing: licensing)
             let license = Stage(view, size: NSHostingView(rootView: view).fittingSize, appearance: appearance)
-            XCTAssertTrue(try license.elements().contains { $0.text == "Ember is $9 once." })
+            XCTAssertTrue(try license.elements().contains { $0.name == "Buy for $9" })
             XCTAssertFalse(try license.picture("license-\(look)", scale: 2).isFlat)
         }
     }

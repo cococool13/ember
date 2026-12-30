@@ -118,7 +118,7 @@ final class StatusItem: NSObject {
         if model.hold != nil { return "Held until \(model.nextPhaseStart.label)" }
         if model.isTimedPause { return "Ember paused" }
         if model.needsOnboarding { return "Finish setting up Ember" }
-        if model.licenseLocked { return "Activate Ember" }
+        if model.licenseLocked { return "Buy Ember" }
         return "\(model.state.phase.title), \(model.state.signalLabel)"
     }
 
@@ -188,8 +188,12 @@ final class StatusItem: NSObject {
         guard let button = item.button, let buttonWindow = button.window else { return }
         let size = panel.frame.size
         let buttonRect = button.convert(button.bounds, to: nil)
-        let screenRect = buttonWindow.convertToScreen(buttonRect)
+        var screenRect = buttonWindow.convertToScreen(buttonRect)
         let visible = (buttonWindow.screen ?? NSScreen.main)?.visibleFrame ?? screenRect
+        // Just launched, or no room in the menu bar: the icon has no place there, so the panel hangs from its right end.
+        if screenRect.midY < visible.maxY {
+            screenRect = NSRect(x: visible.maxX, y: visible.maxY, width: 0, height: 0)
+        }
         let origin = NSPoint(
             x: min(max(screenRect.midX - size.width / 2, visible.minX + 8), visible.maxX - size.width - 8),
             y: max(visible.minY + 8, screenRect.minY - size.height - 6)
@@ -261,7 +265,7 @@ final class StatusItem: NSObject {
         if model.needsOnboarding {
             add("Finish Setup", #selector(finishSetup))
         } else if model.licenseLocked {
-            add("Activate…", #selector(activate))
+            add("Buy Ember…", #selector(activate))
         } else if model.enabled {
             add(model.isTimedPause ? "Resume Schedule" : model.pauseLength == .hour ? "Pause for One Hour" : "Pause Until Morning", #selector(togglePause), key: "p")
             if !model.isTimedPause {

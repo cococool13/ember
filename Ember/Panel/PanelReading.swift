@@ -13,7 +13,7 @@ struct PanelReading: Equatable {
             case .turnOn: return "Turn on"
             case .endNight: return "End night light"
             case .setUp: return "Finish setup"
-            case .activate: return "Activate…"
+            case .activate: return "Buy…"
             }
         }
 
@@ -57,7 +57,7 @@ struct PanelReading: Equatable {
         if model.needsOnboarding {
             (headline, detail, action) = ("Set up Ember", off, .setUp)
         } else if model.licenseLocked {
-            (headline, detail, action) = ("Not activated", off, .activate)
+            (headline, detail, action) = ("Buy Ember", off, .activate)
         } else if !model.enabled {
             (headline, detail, action) = ("Off", off, .turnOn)
         } else if model.isTimedPause {
