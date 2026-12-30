@@ -395,47 +395,50 @@ struct CurveGraph: Equatable {
     }
 }
 
+/// Shapes and not a `Canvas`, which starts a GPU renderer that takes 200 MB for a second.
 private struct CurveDrawing: View, Equatable {
     var graph: CurveGraph
     var look: Look
     var now: Double
 
     var body: some View {
-        Canvas { context, size in
-            let floor = size.height - CurveGraph.axis
-            var line = Path(), stops: [Gradient.Stop] = []
-            for step in 0 ... 288 {
-                let elapsed = min(1439.99, Double(step) * 5)
-                let point = graph.point(elapsed: elapsed)
-                if step == 0 { line.move(to: point) } else { line.addLine(to: point) }
-                if step % 4 == 0 {
-                    let state = graph.state(elapsed: elapsed)
-                    stops.append(.init(color: DisplayWhite.color(kelvin: state.kelvin, dim: state.dim), location: Double(step) / 288))
-                }
-            }
-            var area = line
-            area.addLine(to: CGPoint(x: size.width, y: floor))
-            area.addLine(to: CGPoint(x: 0, y: floor))
-            area.closeSubpath()
+        let size = graph.size, floor = size.height - CurveGraph.axis
+        let points = (0 ... 288).map { graph.point(elapsed: min(1439.99, Double($0) * 5)) }
+        let line = Path { $0.addLines(points) }
+        let area = Path {
+            $0.addLines(points + [CGPoint(x: size.width, y: floor), CGPoint(x: 0, y: floor)])
+            $0.closeSubpath()
+        }
+        ZStack(alignment: .topLeading) {
             // The screen's own white at every hour, thinning out below so a whole day of it doesn't glare.
-            context.drawLayer { layer in
-                layer.fill(area, with: .linearGradient(Gradient(stops: stops), startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0)))
-                layer.blendMode = .destinationIn
-                layer.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
-                    Gradient(colors: [.black.opacity(0.8), .black.opacity(0.06)]), startPoint: .zero, endPoint: CGPoint(x: 0, y: floor)
-                ))
+            area.fill(.linearGradient(stops: stops, startPoint: .leading, endPoint: .trailing))
+            area.fill(.linearGradient(
+                colors: [look.raised.opacity(0.2), look.raised.opacity(0.94)],
+                startPoint: .top, endPoint: UnitPoint(x: 0.5, y: floor / size.height)
+            ))
+            line.stroke(look.ink, lineWidth: 1.5)
+            ForEach(hours, id: \.name) { hour in
+                Text(hour.name).font(.system(size: 11)).foregroundStyle(look.quiet).fixedSize()
+                    .position(x: hour.x, y: size.height - 7)
             }
-            context.stroke(line, with: .color(look.ink), lineWidth: 1.5)
+            Rectangle().fill(look.quiet).frame(width: 1, height: floor).offset(x: graph.x(elapsed: now) - 0.5)
+        }
+        .frame(width: size.width, height: size.height)
+    }
 
-            let wake = Double(graph.plan.wake.minutes)
-            for hour in stride(from: 0, to: 24, by: 3) {
-                let x = graph.x(elapsed: Schedule.minutesBetween(wake, Double(hour) * 60))
-                guard x > 16, x < size.width - 16 else { continue }
-                let name = "\(hour % 12 == 0 ? 12 : hour % 12) \(hour < 12 ? "AM" : "PM")"
-                context.draw(Text(name).font(.system(size: 11)).foregroundStyle(look.quiet), at: CGPoint(x: x, y: size.height - 7))
-            }
-            let x = graph.x(elapsed: now)
-            context.fill(Path(CGRect(x: x - 0.5, y: 0, width: 1, height: floor)), with: .color(look.quiet))
+    private var stops: [Gradient.Stop] {
+        (0 ... 72).map { step in
+            let state = graph.state(elapsed: min(1439.99, Double(step) * 20))
+            return .init(color: DisplayWhite.color(kelvin: state.kelvin, dim: state.dim), location: Double(step) / 72)
+        }
+    }
+
+    private var hours: [(name: String, x: CGFloat)] {
+        let wake = Double(graph.plan.wake.minutes)
+        return stride(from: 0, to: 24, by: 3).compactMap { hour in
+            let x = graph.x(elapsed: Schedule.minutesBetween(wake, Double(hour) * 60))
+            guard x > 16, x < graph.size.width - 16 else { return nil }
+            return ("\(hour % 12 == 0 ? 12 : hour % 12) \(hour < 12 ? "AM" : "PM")", x)
         }
     }
 }
