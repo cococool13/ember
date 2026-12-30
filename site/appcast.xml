@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Sparkle feed template. scripts/make-appcast-item.sh fills it into dist/appcast.xml.
+     The delta takes people from the release before to this one without the full download.
      Publishing means copying that file to site/appcast.xml and the DMG to
      site/downloads/<version>/Ember.dmg, then deploying the site. That is Cohen's call. -->
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
@@ -9,12 +10,15 @@
     <description>Ember updates</description>
     <language>en</language>
     <item>
-      <title>Ember 0.11.0</title>
-      <pubDate>Wed, 30 Dec 2026 02:38:43 +0000</pubDate>
-      <sparkle:version>17</sparkle:version>
-      <sparkle:shortVersionString>0.11.0</sparkle:shortVersionString>
+      <title>Ember 0.11.1</title>
+      <pubDate>Wed, 30 Dec 2026 03:47:24 +0000</pubDate>
+      <sparkle:version>18</sparkle:version>
+      <sparkle:shortVersionString>0.11.1</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <enclosure url="https://ember.cohencool.workers.dev/downloads/0.11.0/Ember.dmg" length="6517521" type="application/octet-stream" sparkle:edSignature="Sq3ca3dAcayC+PG72C0RGvZPwT7noYUqwU2GJLnkrQyEWpGuu5a7gbWsVaKwCnV1sDdCckl/WlxYwoSNnsZwDw=="/>
+      <enclosure url="https://ember.cohencool.workers.dev/downloads/0.11.1/Ember.dmg" length="4058301" type="application/octet-stream" sparkle:edSignature="s57IRRkyLntFBwTl3HLf14gJMxRZT0TdyBO2++Es5dhHR4R4S6COOpU0hzvHS5EKbs+/t+zDpO/VeblmwMYcBA=="/>
+      <sparkle:deltas>
+        <enclosure url="https://ember.cohencool.workers.dev/downloads/0.11.1/from-17.delta" sparkle:deltaFrom="17" length="1893286" type="application/octet-stream" sparkle:edSignature="fZPRUY1S+z6S7asiXe2TjYJsRw/1YiSuzIh9gnLquh/bg3FV0xxaXiwYXhj07+vGIMiALBLttfDQGjeOcra7BA=="/>
+      </sparkle:deltas>
     </item>
   </channel>
 </rss>
