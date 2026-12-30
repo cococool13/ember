@@ -27,6 +27,8 @@ delta='<enclosure url="https://x/downloads/0.6.3/Ember.dmg" length="3" type="a"/
 feed "$delta"
 expect_fail "missing delta" "points at downloads/0.6.3/from-9.delta, which is missing"
 printf 'ab' >"$site/downloads/0.6.3/from-9.delta"
+expect_fail "delta without a type" 'from-9.delta needs "Content-Type: application/octet-stream"'
+cp site/_headers "$site/_headers"
 check || { echo "feed with a delta failed:" >&2; cat "$tmp/err" >&2; exit 1; }
 feed "${delta#*/>}"
 expect_fail "delta without a full download" "no channel/item/enclosure"
