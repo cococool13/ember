@@ -76,28 +76,28 @@ final class AppModelIntegrationTests: XCTestCase {
         }
     }
 
-    func testNightShiftGoesOffAgainWithoutATick() {
+    func testNightShiftIsSeenOffOnceAndAgainOnlyWhenItComesBack() {
         let model = makeModel()
         model.wireSubsystems()
-        tick(model, at: at(13))
-        wait(0.05)
-        var ticks = 0, stops = 0
-        model.frontmostApp = { ticks += 1; return nil }
+        var stops = 0
         model.stopOtherTints = { stops += 1; return true }
-        func brighten(seconds: Int) {
-            for _ in 0 ..< seconds {
-                time += 1
-                model.ambientSensor.ingestSample((model.ambientSensor.lux ?? 0) + 100)
-                wait(0.01)
-            }
+        for minute in 0 ..< 60 {
+            tick(model, at: at(21, minute))
         }
-        brighten(seconds: 20)
-        XCTAssertEqual(ticks, 0); XCTAssertEqual(stops, 5, "every 4 seconds")
+        XCTAssertEqual(stops, 1, "an hour of evening asks once")
         XCTAssertTrue(model.fluxQuit)
+        model.otherTintCameBack()
+        XCTAssertEqual(stops, 2, "at once, without waiting for a tick")
         model.enabled = false
-        stops = 0
-        brighten(seconds: 20)
-        XCTAssertEqual(stops, 0, "off, Night Shift is the user's")
+        model.otherTintCameBack()
+        XCTAssertEqual(stops, 2, "off, Night Shift is the user's")
+        model.enabled = true
+        XCTAssertEqual(stops, 3, "it may have been turned on meanwhile")
+        model.pause(hours: 1)
+        model.otherTintCameBack()
+        XCTAssertEqual(stops, 3)
+        model.resume()
+        XCTAssertEqual(stops, 4)
     }
 
     func testTheEveningBeginsWithTheLightInTheRoomRightThen() throws {

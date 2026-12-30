@@ -15,13 +15,14 @@ final class StatusItem: NSObject {
     private var generation = 0
     /// The mouse event that started the current close. A second delivery of
     /// that same click must not open the panel again.
-    private var closingStamp: TimeInterval?
     /// Set when a click on the icon already dismissed the panel, so the
     /// button action that follows does not reopen it.
-    private var suppressToggle = false
     private var cancellables = Set<AnyCancellable>()
     private var eventMonitors: [Any] = []
-    private var scrollMonitors: [Any] = []
+    private var scrollMonitor: Any?
+    private var hover: HoverWindow?
+    var isOpen: Bool { panel?.isVisible == true && presence.stage != .leaving }
+    var isListeningForScroll: Bool { scrollMonitor != nil }
     private var scroll = ScrollSteps()
 
     init(model: AppModel) {
@@ -34,7 +35,7 @@ final class StatusItem: NSObject {
         item.button?.sendAction(on: [.leftMouseDown, .rightMouseDown])
         refreshChrome()
         if !AppModel.isRunningTests {
-            installScrollMonitors()
+            watchForPointer()
         }
         model.objectWillChange
             .receive(on: RunLoop.main)
@@ -47,27 +48,34 @@ final class StatusItem: NSObject {
     }
 
     deinit {
-        for monitor in scrollMonitors + eventMonitors {
+        for monitor in eventMonitors + [scrollMonitor].compactMap({ $0 }) {
             NSEvent.removeMonitor(monitor)
         }
         NSStatusBar.system.removeStatusItem(item)
     }
 
-    /// Scrolling over the icon nudges the warmth, and with Option held the brightness.
-    private func installScrollMonitors() {
-        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel, handler: { [weak self] event in
-            MainActor.assumeIsolated { self?.scrolled(event) }
-        }) {
-            scrollMonitors.append(monitor)
+    /// Scrolling over the icon nudges the warmth, and with Option held the brightness. Since macOS 26 another process draws the menu
+    /// bar, so the icon itself never hears of it. Listening to every scroll on the Mac wakes Ember a hundred times a second while
+    /// somebody reads a page, so it only listens while the pointer is on the icon.
+    private func watchForPointer() {
+        guard let window = item.button?.window else { return }
+        let hover = HoverWindow { [weak self] in self?.listenForScroll($0) }
+        self.hover = hover
+        hover.cover(window)
+        for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.didChangeScreenNotification] {
+            NotificationCenter.default.publisher(for: name, object: window)
+                .sink { [weak hover, weak window] _ in window.map { hover?.cover($0) } }
+                .store(in: &cancellables)
         }
-        // From macOS 26 on another process draws the menu bar, and the one above hears it all. Before that the icon is in a window
-        // of Ember's own, and its events never get there.
-        if #unavailable(macOS 26), let monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel, handler: { [weak self] event in
-            MainActor.assumeIsolated { self?.scrolled(event) }
-            return event
-        }) {
-            scrollMonitors.append(monitor)
+    }
+
+    func listenForScroll(_ isOver: Bool) {
+        if let scrollMonitor {
+            NSEvent.removeMonitor(scrollMonitor)
         }
+        scrollMonitor = isOver ? NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            MainActor.assumeIsolated { self?.scrolled(event) }
+        } : nil
     }
 
     private func scrolled(_ event: NSEvent) {
@@ -116,27 +124,14 @@ final class StatusItem: NSObject {
 
     @objc func toggle(_: Any?) {
         if NSApp.currentEvent?.type == .rightMouseDown || NSApp.currentEvent?.modifierFlags.contains(.option) == true {
-            suppressToggle = false
             closeImmediately()
             showPowerMenu()
             return
         }
-        if suppressToggle {
-            suppressToggle = false
-            return
-        }
-        let sameEvent = NSApp.currentEvent?.timestamp == closingStamp
-        switch StatusToggle.decide(
-            panelOpen: panel?.isVisible == true,
-            leaving: presence.stage == .leaving,
-            sameEvent: sameEvent
-        ) {
-        case .open, .reverse:
-            open()
-        case .close:
+        if isOpen {
             close()
-        case .ignore:
-            break
+        } else {
+            open()
         }
     }
 
@@ -223,8 +218,7 @@ final class StatusItem: NSObject {
     }
 
     private func close() {
-        guard let panel, panel.isVisible, presence.stage != .leaving else { return }
-        closingStamp = NSApp.currentEvent?.timestamp
+        guard let panel, isOpen else { return }
         generation += 1
         model.endScrub()
         clearMonitors()
@@ -338,6 +332,7 @@ final class StatusItem: NSObject {
         model.quit()
     }
 
+    /// A click on the icon is left to `toggle`, which hears of it a moment later and would open the panel again.
     private func listenForDismiss() {
         clearMonitors()
         if let local = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown], handler: { [weak self] event in
@@ -349,39 +344,20 @@ final class StatusItem: NSObject {
                 }
                 return event
             }
-            if event.window == self.panel {
-                return event
+            if event.window != self.panel, !self.clickHitsStatusItem(event) {
+                self.close()
             }
-            if self.clickHitsStatusItem(event) {
-                self.noteStatusItemClick()
-                return event
-            }
-            self.close()
             return event
         }) {
             eventMonitors.append(local)
         }
         if let global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] event in
             guard let self else { return }
-            if self.clickHitsStatusItem(event) {
-                self.noteStatusItemClick()
-                return
+            if !self.clickHitsStatusItem(event) {
+                self.close()
             }
-            self.close()
         }) {
             eventMonitors.append(global)
-        }
-    }
-
-    /// A click on the menu bar icon while the panel is open dismisses it.
-    /// The button action for that same click must not open it again.
-    private func noteStatusItemClick() {
-        if presence.stage != .leaving {
-            close()
-        }
-        suppressToggle = true
-        DispatchQueue.main.async { [weak self] in
-            self?.suppressToggle = false
         }
     }
 
@@ -403,6 +379,43 @@ final class StatusItem: NSObject {
     }
 }
 
+/// Clear, over the menu bar icon, and only there to say when the pointer comes and goes. Clicks and scrolls go through it.
+@MainActor
+final class HoverWindow: NSPanel {
+    private let onHover: (Bool) -> Void
+
+    init(onHover: @escaping (Bool) -> Void) {
+        self.onHover = onHover
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        ignoresMouseEvents = true
+        isReleasedWhenClosed = false
+        level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        setAccessibilityElement(false)
+        contentView?.addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self
+        ))
+    }
+
+    func cover(_ window: NSWindow) {
+        setFrame(window.frame, display: false)
+        orderFrontRegardless()
+    }
+
+    override func mouseEntered(with _: NSEvent) {
+        onHover(true)
+    }
+
+    override func mouseExited(with _: NSEvent) {
+        onHover(false)
+    }
+
+    override var canBecomeKey: Bool { false }
+}
+
 /// Turns scrolling into whole steps. A trackpad sends a hundred small events a second, and a nudge for each of them went from one
 /// end of the range to the other in a flick.
 struct ScrollSteps {
@@ -422,25 +435,6 @@ struct ScrollSteps {
         let steps = travelled / Self.pointsPerStep
         travelled.formTruncatingRemainder(dividingBy: Self.pointsPerStep)
         return Int(min(100, max(-100, steps)))
-    }
-}
-
-/// What a click on the menu bar icon should do. Menu-bar apps dismiss on the
-/// second click. The click that starts the close is often delivered twice
-/// (outside-click monitor, then the button action); that second delivery
-/// must not reopen. A later click during the close animation still reverses.
-enum StatusToggle: Equatable {
-    case open
-    case close
-    case reverse
-    case ignore
-
-    static func decide(panelOpen: Bool, leaving: Bool, sameEvent: Bool) -> StatusToggle {
-        guard panelOpen else { return .open }
-        if leaving {
-            return sameEvent ? .ignore : .reverse
-        }
-        return .close
     }
 }
 

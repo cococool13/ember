@@ -45,6 +45,7 @@ xcodebuild -project Ember.xcodeproj -scheme Ember -configuration Release \
   CODE_SIGN_STYLE=Manual \
   DEVELOPMENT_TEAM="$team" \
   OTHER_CODE_SIGN_FLAGS='--timestamp --options=runtime' \
+  SWIFT_OPTIMIZATION_LEVEL=-Osize GCC_OPTIMIZATION_LEVEL=s \
   build
 
 app="$PWD/build/release/Build/Products/Release/Ember.app"
@@ -59,9 +60,15 @@ architectures="$(lipo -archs "$app/Contents/MacOS/Ember")"
 }
 version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")
 
-# Nested code, deepest first: a bundle's seal covers what it contains, so Sparkle.framework's XPC services,
+# Sparkle's XPC services are for sandboxed apps only, and Ember is not sandboxed.
+rm -rf "$app"/Contents/Frameworks/Sparkle.framework/{,Versions/B/}XPCServices
+
+# Everyone downloads and stores this, so it may not grow back unnoticed.
+size=$(du -sk "$app" | cut -f1)
+(( size <= 8192 )) || { echo "Ember.app is $size KB; the limit is 8192 KB." >&2; exit 1; }
+
+# Nested code, deepest first: a bundle's seal covers what it contains, so Sparkle.framework's
 # Autoupdate and Updater.app are signed before the framework. Symlinks are skipped (they point at Versions/B).
-# --preserve-metadata=entitlements keeps Sparkle's Downloader.xpc entitlements, as Sparkle's docs require.
 nested_code() {
   find "$app/Contents" \( -type f -o -type d \) \( -name '*.dylib' -o -name '*.so' -o -name '*.framework' \
     -o -name '*.appex' -o -name '*.xpc' -o -name '*.app' -o \( -name Autoupdate -type f \) \) -print \
@@ -71,7 +78,7 @@ nested_code() {
 sign_nested() {
   local file
   for file in ${(f)"$(nested_code)"}; do
-    codesign --force --sign "$identity" --timestamp --options runtime --preserve-metadata=entitlements "$file"
+    codesign --force --sign "$identity" --timestamp --options runtime "$file"
   done
   codesign --force --sign "$identity" --timestamp --options runtime \
     --entitlements "$PWD/Ember/Ember.entitlements" "$app"

@@ -8,6 +8,7 @@ generation: a glowing ember inside a drop of red glass. The prompt is in
     uv run --no-project --with pillow scripts/make-icon.py
 """
 
+import subprocess
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter
@@ -44,14 +45,16 @@ def main() -> None:
     art = Image.open(MASTER).convert("RGB")
     icon = mac_icon(art)
 
+    # 256 colors look the same and take a third of the space, which every installed copy pays for.
     def save(size: int, path: Path) -> None:
-        icon.resize((size, size), Image.Resampling.LANCZOS).save(path, "PNG", optimize=True)
+        icon.resize((size, size), Image.Resampling.LANCZOS).save(path, "PNG")
+        subprocess.run(["pngquant", "--quality=80-100", "--speed=1", "--strip", "--force", "-o", path, path], check=True)
 
     for points in (16, 32, 128, 256, 512):
         save(points, SET / f"icon_{points}.png")
         save(points * 2, SET / f"icon_{points}@2x.png")
     save(1024, SET / "icon_1024.png")
-    save(512, SITE / "assets/icon.png")
+    icon.resize((512, 512), Image.Resampling.LANCZOS).save(SITE / "assets/icon.webp", "WEBP", quality=90, method=6)
     # No margin in a browser tab, where every pixel counts.
     small = art.resize((TILE, TILE), Image.Resampling.LANCZOS).convert("RGBA")
     small.putalpha(tile_mask())

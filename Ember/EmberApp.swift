@@ -1,34 +1,65 @@
 import AppKit
 import SelfInstall
-import SwiftUI
 
-/// Installs first: SwiftUI creates the app's delegate and models before `App.init()` runs.
+/// AppKit's own lifecycle. SwiftUI's keeps a scene graph for an app that has no scenes, a third of what Ember weighs at rest.
 @main
 enum Main {
-    static func main() {
+    @MainActor static func main() {
         SelfInstall.run()
-        EmberApp.main()
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.mainMenu = MainMenu.make(for: delegate)
+        // `delegate` is weak.
+        withExtendedLifetime(delegate) { app.run() }
     }
 }
 
-struct EmberApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+/// Only on screen with the Dock icon, but its shortcuts work in every window: a license key is pasted through it.
+@MainActor
+enum MainMenu {
+    static func make(for delegate: AppDelegate) -> NSMenu {
+        let app = menu("Ember", [
+            item("About Ember", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+            item("Check for Updates…", #selector(AppDelegate.checkForUpdates), target: delegate),
+            .separator(),
+            item("Settings…", #selector(AppDelegate.openPreferences), ",", target: delegate),
+            .separator(),
+            item("Hide Ember", #selector(NSApplication.hide(_:)), "h"),
+            item("Quit Ember", #selector(AppDelegate.quitEmber), "q", target: delegate),
+        ])
+        let edit = menu("Edit", [
+            item("Undo", Selector(("undo:")), "z"),
+            item("Redo", Selector(("redo:")), "Z"),
+            .separator(),
+            item("Cut", #selector(NSText.cut(_:)), "x"),
+            item("Copy", #selector(NSText.copy(_:)), "c"),
+            item("Paste", #selector(NSText.paste(_:)), "v"),
+            item("Select All", #selector(NSText.selectAll(_:)), "a"),
+        ])
+        let window = menu("Window", [
+            item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
+            item("Close", #selector(NSWindow.performClose(_:)), "w"),
+        ])
+        let bar = NSMenu()
+        for submenu in [app, edit, window] {
+            let entry = NSMenuItem()
+            entry.submenu = submenu
+            bar.addItem(entry)
+        }
+        return bar
+    }
 
-    var body: some Scene {
-        Settings {
-            EmptyView()
-        }
-        .commands {
-            CommandGroup(replacing: .appSettings) {
-                Button("Settings…") { delegate.openPreferences() }.keyboardShortcut(",")
-            }
-            CommandGroup(after: .appInfo) {
-                Button("Check for Updates…") { Updates.shared.check() }
-            }
-            CommandGroup(replacing: .appTermination) {
-                Button("Quit Ember") { delegate.quitEmber() }.keyboardShortcut("q")
-            }
-        }
+    private static func menu(_ title: String, _ items: [NSMenuItem]) -> NSMenu {
+        let menu = NSMenu(title: title)
+        items.forEach(menu.addItem)
+        return menu
+    }
+
+    private static func item(_ title: String, _ action: Selector, _ key: String = "", target: AnyObject? = nil) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.target = target
+        return item
     }
 }
 
@@ -114,12 +145,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
     }
 
-    @MainActor func openPreferences() {
+    @MainActor @objc func openPreferences() {
         model?.showPreferences?()
     }
 
-    @MainActor func quitEmber() {
+    @MainActor @objc func quitEmber() {
         model?.quit()
+    }
+
+    @MainActor @objc func checkForUpdates() {
+        Updates.shared.check()
     }
 
     /// One Ember. A newer copy replaces an older one, including a different build path.

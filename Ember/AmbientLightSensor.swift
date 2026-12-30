@@ -60,11 +60,18 @@ final class AmbientLightSensor: ObservableObject {
     private var timer: Timer?
     private var reader: AmbientLightHardwareReader?
     private var smoothedLux: Double?
+    /// Without one there is nothing to read, now or later.
+    private var hasSensor = true
 
     func start() {
         guard !AppModel.isRunningTests, timer == nil, reader == nil else { return }
 
+        guard hasSensor else { return }
         let hardware = AmbientLightHardwareReader()
+        guard hardware.isAvailable else {
+            hasSensor = false
+            return
+        }
         reader = hardware
         poll()
 
@@ -88,10 +95,13 @@ final class AmbientLightSensor: ObservableObject {
     }
 
     func stop() {
+        guard reader != nil else { return }
         timer?.invalidate()
         timer = nil
         reader?.close()
         reader = nil
+        // The next reading may be hours away, and stands for itself.
+        smoothedLux = nil
     }
 
     /// Updates smoothed `lux` using an exponential moving average.
@@ -99,7 +109,7 @@ final class AmbientLightSensor: ObservableObject {
     func ingestSample(_ rawLux: Double) {
         guard rawLux.isFinite else { return }
         let sample = max(0, rawLux)
-        let smoothed = (smoothedLux ?? lux).map { $0 + Self.smoothingAlpha * (sample - $0) } ?? sample
+        let smoothed = smoothedLux.map { $0 + Self.smoothingAlpha * (sample - $0) } ?? sample
         smoothedLux = smoothed
         if lux.map({ abs($0 - smoothed) >= 2 }) ?? true {
             lux = smoothed
@@ -123,6 +133,11 @@ private final class AmbientLightHardwareReader {
     }
 
     private var backend: Backend
+
+    var isAvailable: Bool {
+        if case .unavailable = backend { return false }
+        return true
+    }
 
     init() {
         if let hid = AppleSiliconALS() {

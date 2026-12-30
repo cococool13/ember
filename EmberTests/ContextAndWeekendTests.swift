@@ -100,23 +100,4 @@ final class ContextAndWeekendTests: XCTestCase {
         XCTAssertEqual(enabledWed.wake, weekdayWake)
         XCTAssertEqual(enabledWed.bed, weekdayBed)
     }
-
-    // MARK: - WindDownCue
-
-    func testWindDownCueMinutesBeforeBed() {
-        let plan = Schedule.plan(
-            wake: ClockTime(hour: 7, minute: 0),
-            bed: ClockTime(hour: 23, minute: 0),
-            sunrise: nil,
-            sunset: nil,
-            calendar: calendar
-        )
-        // awakeMinutes = 960
-        XCTAssertNil(WindDownCue.minutesBeforeBed(elapsed: 929.0, plan: plan))
-        XCTAssertEqual(WindDownCue.minutesBeforeBed(elapsed: 930.0, plan: plan), 30)
-        XCTAssertEqual(WindDownCue.minutesBeforeBed(elapsed: 945.0, plan: plan), 15)
-        XCTAssertEqual(WindDownCue.minutesBeforeBed(elapsed: 959.5, plan: plan), 1)
-        XCTAssertNil(WindDownCue.minutesBeforeBed(elapsed: 960.0, plan: plan))
-        XCTAssertNil(WindDownCue.minutesBeforeBed(elapsed: 965.0, plan: plan))
-    }
 }
