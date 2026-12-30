@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/cococool13/licensing.git",
       "state" : {
-        "revision" : "552f9bc2ca091819085001e5ebe01dfb11982bbb",
-        "version" : "1.2.2"
+        "revision" : "52ac9ff2ee5677e48a46f0392b9161eb54a6adce",
+        "version" : "1.3.0"
       }
     },
     {

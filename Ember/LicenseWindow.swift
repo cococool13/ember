@@ -3,16 +3,20 @@ import Combine
 import LicenseKit
 import SwiftUI
 
-/// Owns the license check and the activation window. Ember stays in true color while locked.
+/// Owns the license check and the window that sells Ember. Ember stays in true color while locked.
 @MainActor
 final class LicenseController: NSObject, NSWindowDelegate {
-    let licensing = Licensing(config: LicensingConfig(appID: "ember", appName: "Ember"))
+    let licensing = Licensing(config: LicensingConfig(appID: "ember", appName: "Ember", plans: [.init("Buy for $9")]))
     private let model: AppModel
+    /// A locked Ember just got its license: show what the buyer paid for.
+    private let opened: () -> Void
+    private var wasLocked = false
     private var window: NSWindow?
     private var cancellable: AnyCancellable?
 
-    init(model: AppModel) {
+    init(model: AppModel, opened: @escaping () -> Void) {
         self.model = model
+        self.opened = opened
         super.init()
         model.showLicense = { [weak self] in self?.show() }
         cancellable = licensing.$state.dropFirst().sink { [weak self] state in self?.apply(state) }
@@ -33,7 +37,8 @@ final class LicenseController: NSObject, NSWindowDelegate {
             // Buy opens the licensing /buy URL; tag it so the server-side purchase joins this install.
             .environment(\.openURL, OpenURLAction { .systemAction(Analytics.checkoutURL($0)) }))
         let window = NSWindow(contentViewController: host)
-        window.title = "Activate Ember"
+        window.title = "Ember"
+        window.titleVisibility = .hidden
         window.styleMask = [.titled, .closable]
         window.titlebarAppearsTransparent = true
         window.backgroundColor = Look.windowGround
@@ -56,8 +61,14 @@ final class LicenseController: NSObject, NSWindowDelegate {
             return
         }
         model.licenseLocked = !state.isLicensed
+        wasLocked = wasLocked || !state.isLicensed
         if state.isLicensed {
             window?.close()
+            if wasLocked {
+                wasLocked = false
+                // After LicenseKit has brought Ember in front of the browser.
+                DispatchQueue.main.async(execute: opened)
+            }
         } else if !model.needsOnboarding {
             show()
         }
@@ -74,12 +85,9 @@ struct LicenseView: View {
 
     var body: some View {
         let look = Look.of(scheme)
-        VStack(alignment: .leading, spacing: 0) {
-            ActivationView(licensing: licensing)
-            Text("Ember is $9 once.").font(.system(size: 12)).foregroundStyle(look.quiet)
-                .padding([.horizontal, .bottom], 20)
-        }
-        .background(look.ground)
-        .tint(look.accent)
+        // The button is ink on paper, like `MainButtonStyle`.
+        ActivationView(licensing: licensing, onTint: look.ground)
+            .background(look.ground)
+            .tint(look.ink)
     }
 }

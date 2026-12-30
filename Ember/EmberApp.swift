@@ -99,7 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settings?.show()
         }
         if !AppModel.isRunningTests {
-            let license = LicenseController(model: model)
+            let license = LicenseController(model: model) { [weak status] in status?.open() }
             self.license = license
             license.start()
         }
@@ -187,7 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
-    /// `ember://activate?key=…` from the purchase email.
+    /// `ember://activate?key=…` from the purchase page.
     @MainActor func application(_: NSApplication, open urls: [URL]) {
         waitingURLs += urls
         runWaitingURLs()

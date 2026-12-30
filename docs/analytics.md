@@ -22,9 +22,9 @@ super-properties, privacy rules and keys live there. Read it before changing ana
   `DisplayEngine.apply(_ target:)` (`Ember/DisplayEngine.swift`) after the warm gamma table is written, so it marks
   the first warm frame actually on screen (a fade's first warm step, a snap, or a scrub). Ember only writes while
   active (licensed, set up, on, not paused). Day 6500K and the cooler morning boost do not count.
-- `trial_started`: no trial. Without a license Ember keeps true color and shows Activate; there is no trial clock.
+- `trial_started`: no trial. Without a license Ember keeps true color and shows Buy Ember; there is no trial clock.
 - `checkoutURL`: `LicenseController.show()` (`Ember/LicenseWindow.swift`) sets the `openURL` environment on
-  LicenseKit's `ActivationView`, so its Buy button opens `Analytics.checkoutURL(licensing.config.buyURL)`. Other
+  LicenseKit's `ActivationView`, so its Buy button opens `Analytics.checkoutURL(licensing.startPurchase())`. Other
   links from that view pass through unchanged. That is the only place the app opens `/buy/ember`. On the site,
   `site/analytics.js` adds `ph` to the `Get Ember` link in `site/index.html` at click time.
 - Key: the shared "Cohen Apps" `phc_` key is set in:
