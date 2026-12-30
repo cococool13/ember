@@ -30,15 +30,22 @@ enum ColorApps {
     /// Capture One keeps a new bundle id each year (`captureone16`, `captureone23`, …).
     static let bundlePrefixes = ["com.captureone.captureone"]
 
-    static func matches(bundleID: String, additional: [String: String] = [:]) -> Bool {
-        if bundleIDs.contains(bundleID) || additional[bundleID] != nil {
-            return true
-        }
-        return bundlePrefixes.contains { bundleID.hasPrefix($0) }
+    static func isBuiltIn(_ bundleID: String) -> Bool {
+        bundleIDs.contains(bundleID) || bundlePrefixes.contains { bundleID.hasPrefix($0) }
     }
+}
 
-    static func match(_ app: NSRunningApplication?, additional: [String: String] = [:]) -> String? {
-        guard let id = app?.bundleIdentifier, matches(bundleID: id, additional: additional) else { return nil }
-        return app?.localizedName ?? id
-    }
+/// The light an app gets while it is in front.
+enum AppLight: Codable, Equatable, Sendable {
+    case trueColor
+    /// The same as everything else. Takes a photo or design app off the built-in list.
+    case schedule
+    case warmth(Double)
+}
+
+/// An app somebody gave its own light.
+struct AppException: Codable, Equatable, Identifiable, Sendable {
+    var id: String
+    var name: String
+    var light: AppLight
 }

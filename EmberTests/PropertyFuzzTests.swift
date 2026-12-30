@@ -144,7 +144,7 @@ final class PropertyFuzzTests: XCTestCase {
             var e = (0 ..< 9).map { _ in r.number(-1 ... 1) }
             for diagonal in [0, 4, 8] { e[diagonal] += r.chance(0.5) ? 3 : -3 }
             let m = ColorScience.Matrix3x3(m00: e[0], m01: e[1], m02: e[2], m10: e[3], m11: e[4], m12: e[5], m20: e[6], m21: e[7], m22: e[8])
-            assertIdentity(m * (try XCTUnwrap(m.inverted())), accuracy: 1e-9)
+            try assertIdentity(m * XCTUnwrap(m.inverted()), accuracy: 1e-9)
             XCTAssertNil(ColorScience.Matrix3x3(m00: e[0], m01: e[1], m02: e[2], m10: e[0], m11: e[1], m12: e[2], m20: e[6], m21: e[7], m22: e[8]).inverted())
         }
     }
@@ -156,13 +156,15 @@ final class PropertyFuzzTests: XCTestCase {
         let start = Schedule.plan(wake: ClockTime(hour: 7, minute: 0), bed: ClockTime(hour: 23, minute: 0), sunrise: nil, sunset: nil)
         var red = 0
         for i in 0 ..< 3000 {
-            let state = Schedule.state(elapsed: r.number(0 ... start.awakeMinutes), plan: start, strength: r.pick(NightStrength.allCases))
+            let state = Schedule.state(elapsed: r.number(0 ... start.awakeMinutes), plan: start, curve: r.pick(NightStrength.allCases).curve)
             let trueColor = r.chance(0.15), darkroom = r.chance(0.3), kept = r.chance(0.2)
             let plan = LightPlan.make(
                 state: state, lux: r.chance(0.2) ? nil : r.hostile(0 ... 2000),
                 context: r.chance(0.6) ? .none : r.pick([.cameraSafe, .cinema(appName: "IINA")]),
-                kelvinOffset: r.chance(0.6) ? 0 : r.number(-1200 ... 1200), dimOffset: r.chance(0.6) ? 0 : r.number(-0.35 ... 0.35),
-                darkroom: darkroom, trueColor: trueColor, displays: [1: kept, 2: false]
+                hold: r.chance(0.5) ? nil : LightHold(
+                    kelvin: r.chance(0.3) ? nil : r.number(500 ... 9000), dim: r.chance(0.3) ? nil : r.number(-0.5 ... 1.5), phase: state.phase
+                ),
+                darkroom: darkroom, trueColor: trueColor, displays: [1: kept ? .trueColor : .schedule, 2: .warmth(r.number(500 ... 9000))]
             )
             for t in [plan.base] + plan.displays.values {
                 XCTAssertTrue(t.kelvin.isFinite && (1200 ... 8000).contains(t.kelvin), "kelvin \(t.kelvin), case \(i)")
@@ -300,14 +302,14 @@ final class PropertyFuzzTests: XCTestCase {
         }
     }
 
-    func testRebaseTakesARealDragAsTheNewBaseline() {
+    func testRebaseTakesARealDragAsTheNewBaseline() throws {
         var r = Rand(39)
         var reproduced = 0
         for _ in 0 ..< 3000 {
             var state = UserBrightnessRebase(baseline: r.number(0 ... 1))
             let dim = r.number(0.05 ... 1)
             state.recordWrite(state.step(requestedDim: dim, observedHardware: nil).hardwareBrightness)
-            let before = state.lastWrittenHardware!, drag = r.unit()
+            let before = try XCTUnwrap(state.lastWrittenHardware), drag = r.unit()
             guard abs(drag - before) >= 0.026 else { continue }
             XCTAssertTrue(state.observe(hardwareBrightness: drag, currentDim: dim))
             XCTAssertEqual(state.lastWrittenHardware, drag)
@@ -352,7 +354,7 @@ final class PropertyFuzzTests: XCTestCase {
         }
     }
 
-    func testWindowsBypassExactlyTheDisplaysThatHoldAQuarterOrTheLargestShare() {
+    func testWindowsBypassExactlyTheDisplaysThatHoldAQuarterOrTheLargestShare() throws {
         var r = Rand(44)
         for i in 0 ..< 800 {
             let displays = layout(&r)
@@ -366,7 +368,7 @@ final class PropertyFuzzTests: XCTestCase {
                     let o = window.intersection(d.bounds)
                     return (d.id, o.isNull ? 0 : o.width * o.height / (window.width * window.height))
                 }
-                let largest = shares.map(\.1).max()!
+                let largest = try XCTUnwrap(shares.map(\.1).max())
                 for (id, share) in shares {
                     if share >= 0.2500001 { XCTAssertTrue(one.contains(id), "case \(i): a quarter share was left tinted") }
                     if one.contains(id) { XCTAssertTrue(share >= 0.2499999 || share == largest && share > 0, "case \(i): \(share) is neither") }
@@ -393,7 +395,7 @@ final class PropertyFuzzTests: XCTestCase {
         XCTAssertEqual(bypassed(width: 400, over: 100), [1, 2], "exactly a quarter counts")
     }
 
-    func testAWindowSplitIntoSliversKeepsOnlyTheLargestAndEmptyRectsKeepNothing() {
+    func testAWindowSplitIntoSliversKeepsOnlyTheLargestAndEmptyRectsKeepNothing() throws {
         var r = Rand(46)
         for _ in 0 ..< 300 {
             var widths = [220.0, 210, 200, 190, 180]
@@ -404,7 +406,7 @@ final class PropertyFuzzTests: XCTestCase {
                 return (CGDirectDisplayID(index + 1), CGRect(x: x, y: 0, width: width, height: 800))
             }
             let window = CGRect(x: 0, y: 0, width: x, height: 800)
-            XCTAssertEqual(DisplayManager.intersectingDisplayIDs(windowRects: [window], displayBounds: displays), [CGDirectDisplayID(widths.firstIndex(of: 220)! + 1)])
+            XCTAssertEqual(DisplayManager.intersectingDisplayIDs(windowRects: [window], displayBounds: displays), try [CGDirectDisplayID(XCTUnwrap(widths.firstIndex(of: 220)) + 1)])
             let empty = [CGRect.zero, CGRect(x: 10, y: 10, width: 0, height: 50), CGRect(x: 10, y: 10, width: 50, height: 0), CGRect.null, CGRect(x: -5000, y: 0, width: 100, height: 100)]
             XCTAssertEqual(DisplayManager.intersectingDisplayIDs(windowRects: empty, displayBounds: displays), [])
             XCTAssertEqual(DisplayManager.intersectingDisplayIDs(windowRects: [window], displayBounds: []), [])
@@ -1122,7 +1124,7 @@ final class AppRegressionTests: XCTestCase {
     }
 
     func testTheNoteSaysNightLightOnlyWhenItIsOn() {
-        for (isLicensed, isOn, expected) in [(true, true, ["NIGHT LIGHT"]), (false, true, []), (true, false, [])] {
+        for (isLicensed, isOn, expected) in [(true, true, ["Night light"]), (false, true, []), (true, false, [])] {
             var notes: [HUDMessage] = []
             let model = makeModel(isLicensed: isLicensed) { $0.enabled = isOn; $0.showNote = { note, _ in notes.append(note) } }
             model.wireSubsystems()
@@ -1132,17 +1134,17 @@ final class AppRegressionTests: XCTestCase {
         }
     }
 
-    func testNotesWriteKelvinAndOffsetsLikeTheRestOfTheApp() {
+    func testNotesWriteKelvinLikeTheRestOfTheApp() {
         var notes: [HUDMessage] = []
         let model = makeModel { $0.showNote = { note, _ in notes.append(note) } }
         tick(model, at: at(23, 30))
         model.nudgeWarmth(deltaKelvin: -200); model.nudgeWarmth(deltaKelvin: 600); model.nudgeWarmth(deltaKelvin: -400)
-        model.strength = .deep
+        model.curve.use(.deep)
         model.darkroomEnabled = true
         model.toggleDarkroom()
         func kelvin(_ value: Int) -> String { "\(value.formatted()) K" }
-        XCTAssertEqual(notes.map(\.title), [kelvin(1600), kelvin(2200), kelvin(1800), "DARKROOM OFF"])
-        XCTAssertEqual(notes.map(\.subtitle), ["\u{2212}200 K offset", "+400 K offset", "Scheduled", kelvin(1600)])
+        XCTAssertEqual(notes.map(\.title), [kelvin(1600), kelvin(2200), kelvin(1800), "Darkroom off"])
+        XCTAssertEqual(notes.map(\.subtitle), Array(repeating: "Until 7:00 AM", count: 3) + [kelvin(1800)])
         model.suspendDisplays()
     }
 }

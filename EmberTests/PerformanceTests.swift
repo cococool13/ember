@@ -42,8 +42,10 @@ final class PerformanceTests: XCTestCase {
         for window in NSApp.windows where window.title == "Ember Settings" {
             window.close()
         }
-        benchmarkLayout("panel", model: model, view: MenuBarView(), size: NSSize(width: Theme.panelWidth, height: Theme.panelHeight))
-        benchmarkLayout("settings", model: model, view: SettingsView(), size: NSSize(width: 520, height: 680))
+        benchmarkLayout("panel", model: model, view: MenuBarView(), size: ShadePanel.size)
+        for pane in SettingsPane.allCases {
+            benchmarkLayout("settings-\(pane)", model: model, view: SettingsView(pane: pane), size: NSSize(width: SettingsPane.width, height: pane.height))
+        }
         benchmarkLayout("setup", model: model, view: SetupView(finish: {}), size: NSSize(width: 480, height: 520))
     }
 

@@ -29,23 +29,14 @@ final class LicenseController: NSObject, NSWindowDelegate {
             window.makeKeyAndOrderFront(nil)
             return
         }
-        let host = NSHostingController(rootView: VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                PosterWord(word: "EMBER", maxSize: 72).frame(height: 60)
-                    .foregroundStyle(Theme.ashInk)
-                Text("$9 one time.").font(Theme.body(13)).foregroundStyle(Theme.ember)
-            }
-            .padding(.horizontal, 24).padding(.top, 20)
-            ActivationView(licensing: licensing)
-        }
-        // Buy opens the licensing /buy URL; tag it so the server-side purchase joins this install.
-        .environment(\.openURL, OpenURLAction { .systemAction(Analytics.checkoutURL($0)) })
-        .background(Theme.void)
-        .preferredColorScheme(.dark))
+        let host = NSHostingController(rootView: LicenseView(licensing: licensing)
+            // Buy opens the licensing /buy URL; tag it so the server-side purchase joins this install.
+            .environment(\.openURL, OpenURLAction { .systemAction(Analytics.checkoutURL($0)) }))
         let window = NSWindow(contentViewController: host)
         window.title = "Activate Ember"
         window.styleMask = [.titled, .closable]
-        window.backgroundColor = NSColor(Theme.void)
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = Look.windowGround
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()
@@ -77,30 +68,18 @@ final class LicenseController: NSObject, NSWindowDelegate {
     }
 }
 
-/// A heavy word set edge to edge, the way the site's hero sets its rows.
-struct PosterWord: View {
-    var word: String
-    var maxSize: CGFloat = 160
+struct LicenseView: View {
+    var licensing: Licensing
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        GeometryReader { proxy in
-            // Letter by letter where Core Text puts them, as on the setup poster,
-            // so the word ends exactly at the trailing edge.
-            let layout = PosterLayout.make(rows: [word], width: proxy.size.width,
-                                           maxHeight: min(maxSize, proxy.size.height) / PosterLayout.lead)
-            ZStack(alignment: .topLeading) {
-                ForEach(Array(layout.letters.enumerated()), id: \.offset) { _, letter in
-                    Text(letter.character)
-                        .font(Theme.poster(layout.fontSize))
-                        .fixedSize()
-                        .frame(width: letter.width, height: layout.rowHeight)
-                        .position(x: letter.x + letter.width / 2, y: proxy.size.height - layout.rowHeight / 2)
-                }
-            }
-            .frame(width: proxy.size.width, height: proxy.size.height)
+        let look = Look.of(scheme)
+        VStack(alignment: .leading, spacing: 0) {
+            ActivationView(licensing: licensing)
+            Text("Ember is $9 once.").font(.system(size: 12)).foregroundStyle(look.quiet)
+                .padding([.horizontal, .bottom], 20)
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(word.capitalized)
-        .accessibilityAddTraits(.isHeader)
+        .background(look.ground)
+        .tint(look.accent)
     }
 }

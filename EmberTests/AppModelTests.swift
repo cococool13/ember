@@ -24,16 +24,37 @@ final class AppModelTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = AppModel(defaults: defaults)
         let id = "com.example.video"
-        model.addColorApp(bundleID: id, name: "Video")
-        model.addColorApp(bundleID: "com.apple.Photos", name: "Photos")
+        model.setLight(.trueColor, forApp: id, name: "Video")
+        model.setLight(.trueColor, forApp: "com.apple.Photos", name: "Photos")
 
         let reopened = AppModel(defaults: defaults)
-        XCTAssertEqual(reopened.additionalColorApps, [id: "Video"])
-        XCTAssertTrue(ColorApps.matches(bundleID: id, additional: reopened.additionalColorApps))
-        reopened.removeColorApp(bundleID: id)
+        XCTAssertEqual(reopened.exceptions, [AppException(id: id, name: "Video", light: .trueColor)], "Photos has it anyway")
+        reopened.removeException(id)
+        reopened.setLight(.schedule, forApp: "com.apple.Photos", name: "Photos")
         let nextLaunch = AppModel(defaults: defaults)
-        XCTAssertFalse(ColorApps.matches(bundleID: id, additional: nextLaunch.additionalColorApps))
-        XCTAssertTrue(ColorApps.matches(bundleID: "com.apple.Photos", additional: nextLaunch.additionalColorApps))
+        XCTAssertEqual(nextLaunch.light(forApp: id), .schedule)
+        XCTAssertEqual(nextLaunch.light(forApp: "com.apple.Photos"), .schedule, "a built-in app can be taken off")
+        XCTAssertEqual(nextLaunch.light(forApp: "com.apple.Preview"), .trueColor)
+    }
+
+    /// What somebody chose in 0.10 is what they get in 0.11.
+    @MainActor
+    func testSettingsFrom0_10CarryOver() throws {
+        let suite = "EmberMigration.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("deep", forKey: "nightStrength")
+        defaults.set(["com.example.video": "Video"], forKey: "additionalColorApps")
+        let model = AppModel(defaults: defaults)
+        XCTAssertEqual(model.curve, NightStrength.deep.curve)
+        XCTAssertEqual(model.exceptions, [AppException(id: "com.example.video", name: "Video", light: .trueColor)])
+        XCTAssertEqual([model.fadeSpeed.rawValue, model.pauseLength.rawValue, model.menuBarStyle.rawValue], ["smooth", "hour", "crescent"])
+        XCTAssertTrue(model.usesRoomLight && model.lightensForCamera && model.lightensForVideo && model.colorAppBypass)
+        model.curve.nightKelvin = 1500
+        model.removeException("com.example.video")
+        let next = AppModel(defaults: defaults)
+        XCTAssertEqual(next.curve.nightKelvin, 1500, "the old key has no say anymore")
+        XCTAssertEqual(next.exceptions, [])
     }
 
     @MainActor
@@ -212,7 +233,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertNil(model.preview)
         model.wake = ClockTime(hour: 8, minute: 15)
         model.bed = ClockTime(hour: 0, minute: 30)
-        model.strength = .gentle
+        model.curve.use(.gentle)
         // An interrupted setup can be resumed, without losing chosen times.
         XCTAssertTrue(AppModel(defaults: defaults, licenseLocked: false).needsOnboarding)
         model.completeSetup()
@@ -221,7 +242,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(nextLaunch.needsOnboarding)
         XCTAssertEqual(nextLaunch.wake, model.wake)
         XCTAssertEqual(nextLaunch.bed, model.bed)
-        XCTAssertEqual(nextLaunch.strength, .gentle)
+        XCTAssertEqual(nextLaunch.curve.strength, .gentle)
         XCTAssertFalse(nextLaunch.openAtLogin)
     }
 

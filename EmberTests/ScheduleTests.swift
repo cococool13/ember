@@ -442,7 +442,7 @@ final class ScheduleTests: XCTestCase {
                 bed: bed,
                 sunrise: nil,
                 sunset: nil,
-                strength: strength
+                curve: strength.curve
             )
         }
         XCTAssertEqual(night(.standard).kelvin, 1800, accuracy: 1)
@@ -462,7 +462,7 @@ final class ScheduleTests: XCTestCase {
                 bed: bed,
                 sunrise: nil,
                 sunset: nil,
-                strength: strength
+                curve: strength.curve
             )
             XCTAssertEqual(state.kelvin, 6500, accuracy: 1)
             XCTAssertEqual(state.dim, 1, accuracy: 0.001)
@@ -491,10 +491,10 @@ final class ScheduleTests: XCTestCase {
                     bed: bed,
                     sunrise: sunrise,
                     sunset: sunset,
-                    strength: strength
+                    curve: strength.curve
                 )
                 let elapsed = Schedule.minutesBetween(Double(wake.minutes), Double(minute))
-                XCTAssertEqual(Schedule.state(elapsed: elapsed, plan: plan, strength: strength), byClock, "minute \(minute)")
+                XCTAssertEqual(Schedule.state(elapsed: elapsed, plan: plan, curve: strength.curve), byClock, "minute \(minute)")
             }
         }
     }
@@ -516,7 +516,7 @@ final class ScheduleTests: XCTestCase {
         XCTAssertEqual(model.preview?.phase, .day)
         model.scrub(to: 1)
         XCTAssertEqual(model.preview?.phase, .night)
-        XCTAssertEqual(model.preview?.kelvin ?? 0, model.strength.nightKelvin, accuracy: 1)
+        XCTAssertEqual(model.preview?.kelvin ?? 0, model.curve.nightKelvin, accuracy: 1)
         model.scrub(to: 5)
         XCTAssertEqual(model.preview?.phase, .night, "clamped to bedtime")
         XCTAssertEqual(model.state, now, "scrubbing never moves the live state")
@@ -533,5 +533,94 @@ final class ScheduleTests: XCTestCase {
         c.minute = minute
         c.second = second
         return calendar.date(from: c)!
+    }
+
+    // MARK: - Curve
+
+    /// FNV-1a over every bit of 129,600 samples, taken from 0.10.3 before the curve could be changed.
+    /// Whoever never opens Settings gets exactly the light they had.
+    func testTheDefaultLightIsBitForBitTheOneFrom0_10() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let day = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 15)))
+        var hash: UInt64 = 0xCBF2_9CE4_8422_2325
+        func add(_ value: UInt64) {
+            for byte in 0 ..< 8 {
+                hash = (hash ^ ((value >> (UInt64(byte) * 8)) & 255)) &* 0x100_0000_01B3
+            }
+        }
+        let days = [(420, 1380), (300, 1260), (600, 120), (420, 480), (1320, 840)]
+        let suns: [(Int, Int)?] = [nil, (445, 1045), (330, 1225)]
+        for (wake, bed) in days {
+            for sun in suns {
+                for strength in NightStrength.allCases {
+                    let plan = Schedule.plan(
+                        wake: .from(minutes: wake), bed: .from(minutes: bed),
+                        sunrise: sun.map { day.addingTimeInterval(Double($0.0) * 60) },
+                        sunset: sun.map { day.addingTimeInterval(Double($0.1) * 60) }, curve: strength.curve, calendar: calendar
+                    )
+                    for half in 0 ..< 2880 {
+                        let state = Schedule.state(elapsed: Double(half) / 2, plan: plan, curve: strength.curve)
+                        add(state.kelvin.bitPattern)
+                        add(state.dim.bitPattern)
+                        try add(UInt64(XCTUnwrap(Phase.allCases.firstIndex(of: state.phase))))
+                        add(UInt64(state.minutesUntilNext))
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(String(hash, radix: 16), "f590d30c8affd788")
+    }
+
+    func testAnyCurveGivesASmoothEveningThatOnlyGetsWarmer() {
+        let wake = ClockTime(hour: 7, minute: 0), bed = ClockTime(hour: 23, minute: 0)
+        let sunset = Calendar.current.date(bySettingHour: 17, minute: 30, second: 0, of: Date())
+        for evening in LightCurve.Evening.allCases {
+            for (kelvin, minutes, extreme) in [(1200.0, 10, -900), (4000, 60, 0), (6500, 120, 900)] {
+                var curve = LightCurve()
+                curve.evening = evening
+                (curve.duskKelvin, curve.nightKelvin, curve.duskDim, curve.nightDim) = (kelvin, 9000, 0.4, 0.9)
+                (curve.duskMinutes, curve.sunsetOffset, curve.eveningClock) = (minutes, extreme, extreme)
+                curve = curve.valid
+                XCTAssertLessThanOrEqual(curve.nightKelvin, curve.duskKelvin)
+                XCTAssertLessThanOrEqual(curve.nightDim, curve.duskDim)
+                let plan = Schedule.plan(wake: wake, bed: bed, sunrise: nil, sunset: sunset, curve: curve)
+                XCTAssertGreaterThanOrEqual(plan.eveningStartMinutes, plan.morningEndMinutes)
+                XCTAssertLessThanOrEqual(plan.eveningStartMinutes, plan.awakeMinutes - 90)
+                var last = Schedule.state(elapsed: plan.eveningStartMinutes, plan: plan, curve: curve)
+                for elapsed in stride(from: plan.eveningStartMinutes, through: plan.awakeMinutes, by: 0.5) {
+                    let next = Schedule.state(elapsed: elapsed, plan: plan, curve: curve)
+                    XCTAssertLessThanOrEqual(next.kelvin, last.kelvin + 1e-9)
+                    XCTAssertLessThanOrEqual(next.dim, last.dim + 1e-9)
+                    last = next
+                }
+            }
+        }
+    }
+
+    func testTheEveningStartsWhenAsked() {
+        let wake = ClockTime(hour: 7, minute: 0), bed = ClockTime(hour: 23, minute: 0)
+        let sunset = Calendar.current.date(bySettingHour: 18, minute: 0, second: 0, of: Date())
+        func start(_ change: (inout LightCurve) -> Void) -> String {
+            var curve = LightCurve()
+            change(&curve)
+            return Schedule.plan(wake: wake, bed: bed, sunrise: nil, sunset: sunset, curve: curve).eveningStart.label
+        }
+        XCTAssertEqual(start { _ in }, "6:00 PM")
+        XCTAssertEqual(start { $0.evening = .sunset; $0.sunsetOffset = 45 }, "6:45 PM")
+        XCTAssertEqual(start { $0.evening = .sunset; $0.sunsetOffset = -30 }, "5:30 PM")
+        XCTAssertEqual(start { $0.evening = .clock; $0.eveningClock = 19 * 60 + 15 }, "7:15 PM")
+        XCTAssertEqual(start { $0.evening = .clock; $0.eveningClock = 23 * 60 + 30 }, "9:30 PM", "90 minutes before bed at the latest")
+    }
+
+    func testAPresetTakesTheLightAndLeavesTheTiming() {
+        var curve = LightCurve()
+        curve.evening = .clock
+        XCTAssertEqual(curve.strength, .standard)
+        curve.nightKelvin = 2050
+        XCTAssertNil(curve.strength)
+        curve.use(.deep)
+        XCTAssertEqual(curve.strength, .deep)
+        XCTAssertEqual(curve.evening, .clock)
     }
 }

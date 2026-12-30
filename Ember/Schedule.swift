@@ -190,6 +190,7 @@ enum Schedule {
         bed: ClockTime,
         sunrise: Date?,
         sunset: Date?,
+        curve: LightCurve = .standard,
         calendar: Calendar = .current
     ) -> DayPlan {
         let wakeM = wrap(Double(wake.minutes))
@@ -209,12 +210,22 @@ enum Schedule {
         if let sunsetElapsed, sunsetElapsed < eveningStart {
             eveningStart = sunsetElapsed
         }
+        switch curve.evening {
+        case .automatic:
+            break
+        case .sunset:
+            if let sunsetElapsed, sunsetElapsed < awake {
+                eveningStart = sunsetElapsed + Double(curve.sunsetOffset)
+            }
+        case .clock:
+            eveningStart = minutesBetween(wakeM, Double(curve.eveningClock))
+        }
         eveningStart = min(eveningStart, awake - Double(minimumEveningRamp))
         eveningStart = max(eveningStart, morningEnd)
 
         let settleEnd = min(morningEnd + Double(morningSettleMinutes), eveningStart)
         let span = max(awake - eveningStart, 1)
-        let cut = min(Double(eveningCutMinutes), max(span / 3, 1))
+        let cut = min(Double(curve.duskMinutes), max(span / 3, 1))
 
         return DayPlan(
             wake: wake,
@@ -240,21 +251,21 @@ enum Schedule {
         bed: ClockTime,
         sunrise: Date?,
         sunset: Date?,
-        strength: NightStrength = .standard
+        curve: LightCurve = .standard
     ) -> LightState {
-        let plan = plan(wake: wake, bed: bed, sunrise: sunrise, sunset: sunset, calendar: calendar)
+        let plan = plan(wake: wake, bed: bed, sunrise: sunrise, sunset: sunset, curve: curve, calendar: calendar)
         let nowM = wrap(minutes(in: now, calendar: calendar))
         let elapsed = minutesBetween(wrap(Double(wake.minutes)), nowM)
-        return state(elapsed: elapsed, plan: plan, strength: strength)
+        return state(elapsed: elapsed, plan: plan, curve: curve)
     }
 
     /// The light at `elapsed` minutes after wake on `plan`. Anything at or past
     /// bedtime, up to the next wake, is night.
-    static func state(elapsed: Double, plan: DayPlan, strength: NightStrength = .standard) -> LightState {
+    static func state(elapsed: Double, plan: DayPlan, curve: LightCurve = .standard) -> LightState {
         let elapsed = wrap(elapsed)
         let awake = plan.awakeMinutes
-        let nightK = strength.nightKelvin
-        let nightD = strength.nightDim
+        let nightK = curve.nightKelvin
+        let nightD = curve.nightDim
 
         if plan.tooShort || elapsed >= awake {
             return LightState(
@@ -291,12 +302,12 @@ enum Schedule {
             let dim: Double
             if into < cut {
                 let t = ease(into / cut)
-                kelvin = blendKelvin(dayKelvin, duskKelvin, t)
-                dim = lerp(dayDim, duskDim, t)
+                kelvin = blendKelvin(dayKelvin, curve.duskKelvin, t)
+                dim = lerp(dayDim, curve.duskDim, t)
             } else {
                 let t = ease((into - cut) / max(span - cut, 1))
-                kelvin = blendKelvin(duskKelvin, nightK, t)
-                dim = lerp(duskDim, nightD, t)
+                kelvin = blendKelvin(curve.duskKelvin, nightK, t)
+                dim = lerp(curve.duskDim, nightD, t)
             }
             return LightState(
                 kelvin: kelvin,

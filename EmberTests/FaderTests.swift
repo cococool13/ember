@@ -1,6 +1,6 @@
 import CoreGraphics
-import XCTest
 @testable import Ember
+import XCTest
 
 final class FaderTests: XCTestCase {
     // MARK: - DisplayEngine Formula Fast-Path & PhotonKernel Throughput Benchmark
@@ -44,7 +44,7 @@ final class FaderTests: XCTestCase {
         recorded.removeAll()
 
         // Switching to Darkroom must fade darkroomMix smoothly from 0 -> 1, not snap.
-        fader.show(darkroom, style: .peek)
+        fader.show(darkroom, seconds: DisplayEngine.TransitionStyle.peek.duration)
         let midDeadline = Date().addingTimeInterval(0.09)
         while Date() < midDeadline {
             _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004))
@@ -56,7 +56,7 @@ final class FaderTests: XCTestCase {
             XCTAssertLessThan(midFrame.darkroomMix, 0.99)
             // Interrupt mid-flight back to neutral (Peek True Color): first frame must not jump!
             let beforeInterrupt = midFrame
-            fader.show(.neutral, style: .peek)
+            fader.show(.neutral, seconds: DisplayEngine.TransitionStyle.peek.duration)
             let endDeadline = Date().addingTimeInterval(0.35)
             while Date() < endDeadline {
                 _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004))
@@ -86,7 +86,7 @@ final class FaderTests: XCTestCase {
             1: DisplayEngine.Target(kelvin: 1700, dim: 0.45),
             2: DisplayEngine.Target(kelvin: 4400, dim: 0.90),
         ]
-        fader.show(DisplayEngine.Target(kelvin: 2200, dim: 0.7), perDisplay: destPerDisplay, style: .peek)
+        fader.show(DisplayEngine.Target(kelvin: 2200, dim: 0.7), perDisplay: destPerDisplay, seconds: DisplayEngine.TransitionStyle.peek.duration)
         let deadline = Date().addingTimeInterval(0.36)
         while Date() < deadline {
             _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004))
